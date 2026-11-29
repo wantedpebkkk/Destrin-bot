@@ -11,6 +11,7 @@ The implementation follows the supplied Destrin prompt's Midnight Indigo visual 
 - **Registry and dispatch:** `src/registry.js` keeps one canonical command entry per command and maps aliases back to it. `src/commands.js` resolves guild prefixes, checks authorization, and enforces a cooldown keyed by canonical name.
 - **Command modules:** `src/general-commands.js` implements information/utilities. `src/prefix-commands.js` manages per-server prefixes and no-prefix grants.
 - **Authority commands:** `src/authority-commands.js` exposes Extra Owner, Bot Admin, trusted-user, and moderator/server permission management through the existing registry.
+- **Moderation:** `src/moderation-commands.js` implements member punishments, message/channel/role/voice management, cases, reports, notes, and the temporary-punishment expiration worker.
 - **Authorization:** `src/permissions.js` applies immutable application-owner, Discord server-management, explicit user/role grants, denial, and expiration checks. Help visibility is derived from this policy, but execution checks it independently.
 - **Help:** `src/help.js` sends the caller a private, interactive category menu. It fetches current guild membership and recalculates allowed commands on every component interaction; the component collector expires and disables controls.
 - **Persistence:** `src/database.js` initializes SQLite with WAL and foreign-key enforcement. Use parameterized operations, guild-scoped records, and audit events for configuration changes.
@@ -22,14 +23,17 @@ The implementation follows the supplied Destrin prompt's Midnight Indigo visual 
 - Extra Owner, Bot Admin, Server Administrator, Moderator, Trusted User, and Regular Member are distinct. Extra Owner and Bot Admin labels do not imply permissions; each additional permission must be granted explicitly.
 - Only the application owner can manage global authority assignments by default. An Extra Owner/Bot Admin can do so only with the separately delegated matching management permission. The Bot Owner cannot be targeted by any assignment or removal.
 - Server `modperm` assignments are limited to an allowlisted server-management/moderation permission set. Managers must be above the target user/role in Discord's hierarchy, and role targets must also be below the bot's highest role.
+- Each moderation command has a specific server permission grant. Targeted actions recheck authorization immediately before Discord calls and enforce both actor and bot role hierarchy where the target is a member. Mass actions are explicit, bounded, and require `--confirm`.
 - Delegated permissions are scoped to a guild unless an actual Bot Owner explicitly creates a global user grant. Delegators cannot grant themselves authority or delegate beyond their own active grant duration.
 - A user-specific grant overrides role grants; role denials win over role allows. Expired grants do not authorize actions.
 - No-prefix grants are per-server and never bypass permissions or cooldowns.
 - Help is sent by DM to avoid exposing a user's personalized command inventory in a public channel. Current permissions are rechecked during navigation.
+- A moderation case, compatibility action row, and audit event are written transactionally after Discord confirms an action. Punishment DMs contain server/action/reason/duration/case information without moderator identity; DM failure does not roll back a punishment.
+- Temporary bans/timeouts are represented by a case and a persistent expiration row. The worker claims due rows atomically; timed-out Discord restrictions expire natively, and persisted jobs reconcile with current ban/timeout state after a process restart.
 
 ## Current gaps
 
-`translate` remains unavailable until a privacy-reviewed provider is selected. Permission assignments can be created through the Phase 2 command workflow; management for unrelated global settings is not implemented. Moderation actions, AutoMod/security, ticketing, detailed logging destinations, and community commands remain unavailable. See the [roadmap](ROADMAP.md).
+`translate` remains unavailable until a privacy-reviewed provider is selected. Permission assignments can be created through the Phase 2 command workflow; management for unrelated global settings is not implemented. AutoMod/security, ticketing, configurable logging destinations, and community commands remain unavailable. Phase 3 handlers are registered and tested with mocks, but have not been exhaustively verified against a live Discord server; see [README](../README.md) and [roadmap](ROADMAP.md).
 
 ## Source layout
 
@@ -43,6 +47,7 @@ src/
   general-commands.js    Information and utility commands
   help.js                Permission-aware private component menu
   index.js               Discord lifecycle and event wiring
+  moderation-commands.js Moderation workflows, case tracking, expiry jobs
   permissions.js         Authorization and delegation primitives
   prefix-commands.js     Server prefix and no-prefix commands
   registry.js            Canonical command and alias mapping

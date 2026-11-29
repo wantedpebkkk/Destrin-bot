@@ -35,11 +35,27 @@ Stores `guild_id`, `actor_id`, action name, optional `target_id`, JSON `details`
 
 ### `moderation_actions`
 
-Reserved persistent action record with server, moderator, target, action, optional reason, and timestamp. No moderation commands currently write to this table.
+Compatibility action history written alongside each completed moderation case, with server, moderator, target, action, reason, and timestamp.
+
+### `moderation_cases`
+
+Each confirmed moderation action receives an autoincremented case ID and stores the guild, target, moderator, action, reason, creation time, optional duration/expiry, and lifecycle status (`active`, `expired`, `revoked`, or `deleted`). Guild/target indexes support history queries. Editing or hiding a case creates a separate audit event; case deletion is a soft-delete so the audit history remains available.
+
+### `temporary_moderation`
+
+One row per temporary ban or timeout links a case to its guild, target, action, expiry, processing status, retry count/backoff, and last error. Status transitions are conditional and persisted (`pending`, `processing`, `completed`, `failed`) to prevent simultaneous workers from claiming the same expiration. Startup polling restores due pending work and reconciles interrupted work with Discord state; transient failures are retried with bounded exponential backoff and eventually marked failed. Discord timeouts expire natively; the worker avoids clearing a newer timeout.
+
+### `moderation_reports`
+
+Stores user-submitted reports, optional target, details, open/resolved/rejected state, resolver, resolution, and timestamps. Reports are scoped to a guild.
+
+### `moderation_notes`
+
+Stores private moderator notes scoped to a guild and target, with the author and creation timestamp. Additions are also written to `audit_log`.
 
 ## Operational notes
 
 - Database writes use prepared statements and transactions for related state/audit changes.
 - Keep authorization decisions out of the help renderer: command dispatch performs the same permission policy independently.
 - Add explicit versioned migrations before further schema changes. The current schema code includes only additive compatibility for the two new prefix columns.
-- Define retention and privacy policies for audit and moderation records before deploying those feature sets.
+- Define retention and privacy policies for audit and moderation records before deploying to production.

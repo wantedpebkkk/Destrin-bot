@@ -1,6 +1,6 @@
 # Destrin
 
-Destrin is a Discord bot foundation for server management, moderation, security, tickets, community features, and utilities. The current implementation covers prefix and no-prefix management, a permission-aware command registry/help menu, and general information commands. It is **not yet a complete moderation, security, or ticket bot**.
+Destrin is a Discord bot for server management, moderation, security, tickets, community features, and utilities. The current implementation includes prefix and no-prefix management, a permission-aware command registry/help menu, general information commands, authority delegation, and a broad Discord moderation command set. AutoMod/security, ticketing, and community feature phases remain incomplete.
 
 ## Requirements
 
@@ -8,6 +8,7 @@ Destrin is a Discord bot foundation for server management, moderation, security,
 - A Discord application and bot token
 - The **Message Content** and **Server Members** privileged intents enabled in the Discord Developer Portal
 - Bot permissions to read messages and send messages/embeds in the channels where it is used
+- Moderation actions additionally require the corresponding Discord bot permissions and a bot role above targets. Configure moderation grants in Discord with `modperm`.
 
 ## Setup
 
@@ -25,14 +26,17 @@ The default prefix is `?`. Each server can change its own prefix in Discord. Run
 - **Utilities:** `calculate`
 - **Server management:** `prefix`, `noprefix`, `trust`, `modperm`
 - **Bot administration:** `extraowner`, `admin`
+- **Moderation:** `ban`, `unban`, `kick`, `softban`, `tempban`, `hackban`, `unhackban`, `massban`, `masskick`, `warn`, `warnings`, `clearwarnings`, `timeout`, `untimeout`, `mute`, `unmute`, `tempmute`, `purge` (`p`), `purgebots` (`pb`), `slowmode`, `lock`, `unlock`, `hide`, `unhide`, `lockall`, `unlockall`, `nick`, `resetnick`, `role`, `massrole`, voice controls, case/history/statistics, reports, and moderator notes.
 
 `help` is the only help entry point. It privately sends a personalized menu and refreshes the caller's permissions on each component interaction. `translate` is registered but deliberately unavailable until a privacy-reviewed provider is selected; Destrin does not send user text to an unconfigured third-party service. The help menu hides it from regular users.
 
 Prefix changes, no-prefix access, user/role permission grants, authority assignments, and audit events are stored in SQLite. No-prefix access only removes the prefix requirement; all command authorization and cooldown checks still apply.
 
-The actual Discord application owner is immutable. Only that owner can add/remove global Extra Owner and Bot Admin assignments by default; an Extra Owner or Bot Admin can manage those assignments only if explicitly granted the corresponding `authority:manage_extra_owner` or `authority:manage_bot_admin` permission. Authority labels grant no other permissions. Global authority assignments are user-only. `modperm set server:manage @user|@role` creates a server-scoped Server Administrator grant; other `modperm set` choices are `moderation:warn`, `moderation:kick`, `moderation:ban`, `moderation:timeout`, and `moderation:purge`. Server admins can assign only to users/roles below their hierarchy and below the bot's highest role. Trusted labels do not imply permissions.
+The actual Discord application owner is immutable. Only that owner can add/remove global Extra Owner and Bot Admin assignments by default; an Extra Owner or Bot Admin can manage those assignments only if explicitly granted the corresponding `authority:manage_extra_owner` or `authority:manage_bot_admin` permission. Authority labels grant no other permissions. Global authority assignments are user-only. `modperm set server:manage @user|@role` creates a server-scoped Server Administrator grant. Moderation permission values include `moderation:warn`, `moderation:kick`, `moderation:ban`, `moderation:timeout`, `moderation:purge`, `moderation:channels`, `moderation:nicknames`, `moderation:roles`, `moderation:voice`, `moderation:cases`, and `moderation:reports`. Server admins can assign only to users/roles below their hierarchy and below the bot's highest role. Trusted labels do not imply permissions.
 
-The moderation commands, AutoMod/security controls, ticket management, logging destinations, and community features remain unimplemented and are not advertised as available commands. `modperm` configures authorization grants for the planned moderation commands, but does not perform moderation actions. Configuration is managed in Discord where commands exist; no web dashboard is included.
+Moderation cases, audit records, reports, notes, warnings, and temporary-ban/timeout expiration jobs are persisted in SQLite. Punishment notifications omit moderator identity, and a failed DM does not reverse a successful action. Mass actions require `--confirm` and are bounded; softban also requires confirmation. Tempban durations are limited to one year and Discord timeouts to 28 days. Temporary expiration jobs are claimed once and reconcile persisted state after a restart.
+
+The moderation handlers and aliases are registered in the dynamic help system. Case records are created only after the relevant Discord API operation succeeds. The feature remains under active development: broad command-family registration and core flows are implemented, but exhaustive command-by-command live Discord verification required for declaring Phase 3 complete has not been performed. AutoMod/security controls, ticket management, configurable logging destinations, and community features remain unimplemented. Configuration is managed in Discord where commands exist; no web dashboard is included.
 
 ## Project documents
 

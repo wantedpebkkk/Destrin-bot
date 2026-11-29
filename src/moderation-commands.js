@@ -23,7 +23,10 @@ function withErrors(handler) {
       await reply(
         message,
         "Moderation action failed",
-        error?.publicMessage ?? "Discord could not complete that action. Check my permissions, the target hierarchy, and the command arguments.",
+        error?.publicMessage ??
+          (error?.name === "Error" && error.message
+            ? error.message.slice(0, 300)
+            : "Discord could not complete that action. Check my permissions, the target hierarchy, and the command arguments."),
         ERROR_COLOR,
       );
     }
@@ -248,13 +251,19 @@ function targetAction(action, method, { aliases = [], canHackban = false, durati
   return command(action, aliases, permission, `${action} a server member.`, withErrors(async (message, context, args, definition) => {
     requireGuild(message);
     const targetId = parsedTarget(message, args[0]);
+    if (method === "softban" && !args.includes("--confirm")) {
+      throw new Error("Add --confirm to proceed with a softban.");
+    }
     let durationMs = null;
     let reasonIndex = 1;
     if (duration) {
       durationMs = parseDuration(args[1], action === "tempban" ? MAX_TEMPBAN_MS : MAX_TIMEOUT_MS);
       reasonIndex = 2;
     }
-    const reason = makeReason(args, reasonIndex);
+    const reason = makeReason(
+      method === "softban" ? args.filter((value) => value !== "--confirm") : args,
+      reasonIndex,
+    );
     const member = await getTargetMember(message, targetId);
     if (!member && !canHackban) {
       throw new Error("That user is not a member of this server.");
@@ -315,8 +324,9 @@ function targetAction(action, method, { aliases = [], canHackban = false, durati
 function addListCommands() {
   return [
     command("warn", ["w"], "moderation:warn", "Issue a persistent warning.", withErrors(async (message, context, args, definition) => {
-      requireGuild(message);
       const { targetId, reason } = parseTargetAndReason(message, args);
+      const member = await getTargetMember(message, targetId);
+      await assertHierarchy(message, member, context);
       await recheck(definition, message, context, args);
       await finishPunishment(message, context, { targetId, action: "warn", reason });
     })),
@@ -415,7 +425,8 @@ function basicManagementCommands() {
       await recheck(definition, message, context, args);
       await member.setNickname(nickname, `Changed by moderator`);
       const caseId = createCase(context.database, message, { targetId, action: "nick", reason: nickname });
-      await reply(message, "Nickname updated", `Case: #${caseId}`);
+      const dmSent = await notifyTarget(context.client, targetId, message.guild.name, "nick", nickname, null, caseId);
+      await reply(message, "Nickname updated", `Case: #${caseId}\nDM: ${dmSent ? "delivered" : "could not be delivered"}`);
     })),
     command("resetnick", [], "moderation:nicknames", "Reset a member's nickname.", withErrors(async (message, context, args, definition) => {
       const targetId = parsedTarget(message, args[0]);
@@ -423,8 +434,10 @@ function basicManagementCommands() {
       await assertHierarchy(message, member, context);
       await recheck(definition, message, context, args);
       await member.setNickname(null, "Nickname reset by moderator");
-      const caseId = createCase(context.database, message, { targetId, action: "resetnick", reason: makeReason(args, 1) });
-      await reply(message, "Nickname reset", `Case: #${caseId}`);
+      const reason = makeReason(args, 1);
+      const caseId = createCase(context.database, message, { targetId, action: "resetnick", reason });
+      const dmSent = await notifyTarget(context.client, targetId, message.guild.name, "resetnick", reason, null, caseId);
+      await reply(message, "Nickname reset", `Case: #${caseId}\nDM: ${dmSent ? "delivered" : "could not be delivered"}`);
     })),
     command("role", [], "moderation:roles", "Add or remove a role, or inspect a role.", withErrors(async (message, context, args, definition) => {
       const subcommand = args[0]?.toLowerCase();
@@ -444,13 +457,15 @@ function basicManagementCommands() {
       const bot = await message.guild.members.fetchMe();
       if (!role || role.position >= bot.roles.highest.position) throw new Error("That role is not below my highest role.");
       const actor = await message.guild.members.fetch(message.author.id);
-      if (message.author.id !== message.guild.ownerId && role.position >= actor.roles.highest.position) {
+      if (message.author.id !== message.guild.ownerId && message.author.id !== context.ownerId && role.position >= actor.roles.highest.position) {
         throw new Error("That role is at or above your highest role.");
       }
       await recheck(definition, message, context, args);
-      await member.roles[subcommand](role, makeReason(args, 3));
-      const caseId = createCase(context.database, message, { targetId, action: `role_${subcommand}`, reason: `${role.name}. ${makeReason(args, 3)}` });
-      await reply(message, `Role ${subcommand} completed`, `Case: #${caseId}`);
+      const reason = `${role.name}. ${makeReason(args, 3)}`;
+      await member.roles[subcommand](role, reason);
+      const caseId = createCase(context.database, message, { targetId, action: `role_${subcommand}`, reason });
+      const dmSent = await notifyTarget(context.client, targetId, message.guild.name, `role ${subcommand}`, reason, null, caseId);
+      await reply(message, `Role ${subcommand} completed`, `Case: #${caseId}\nDM: ${dmSent ? "delivered" : "could not be delivered"}`);
     })),
   ];
 }
@@ -511,13 +526,14 @@ function massRoleCommand() {
     const bot = await message.guild.members.fetchMe();
     const actor = await message.guild.members.fetch(message.author.id);
     if (!targetRole || targetRole.position >= bot.roles.highest.position) throw new Error("That role is not below my highest role.");
-    if (message.author.id !== message.guild.ownerId && targetRole.position >= actor.roles.highest.position) {
+    if (message.author.id !== message.guild.ownerId && message.author.id !== context.ownerId && targetRole.position >= actor.roles.highest.position) {
       throw new Error("That role is at or above your highest role.");
     }
     const isGroup = sub === "bots" || sub === "humans";
     let targets;
     if (isGroup) {
-      targets = [...message.guild.members.cache.values()]
+      const currentMembers = await message.guild.members.fetch();
+      targets = [...currentMembers.values()]
         .filter((member) => sub === "bots" ? member.user.bot : !member.user.bot);
     } else {
       const reasonIndex = args.indexOf("--reason");
@@ -531,29 +547,37 @@ function massRoleCommand() {
     const reason = args.includes("--reason") ? makeReason(args, args.indexOf("--reason") + 1) : "Mass role change";
     await recheck(definition, message, context, args);
     let succeeded = 0;
+    let dmDelivered = 0;
+    let dmFailed = 0;
     for (const member of targets) {
       try {
         await recheck(definition, message, context, args);
         await assertHierarchy(message, member, context);
         await member.roles[sub === "remove" ? "remove" : "add"](targetRole, reason);
-        createCase(context.database, message, {
+        const caseId = createCase(context.database, message, {
           targetId: member.id,
           action: `massrole_${sub}`,
           reason: targetRole.name,
         });
+        if (await notifyTarget(context.client, member.id, message.guild.name, `massrole ${sub}`, targetRole.name, null, caseId)) {
+          dmDelivered += 1;
+        } else {
+          dmFailed += 1;
+        }
         succeeded += 1;
       } catch {
         continue;
       }
     }
-    await reply(message, "Mass role change completed", `${succeeded} of ${targets.length} target(s) were successfully processed.`);
+    await reply(message, "Mass role change completed", `${succeeded} of ${targets.length} target(s) were successfully processed.\nDM delivery: ${dmDelivered} delivered, ${dmFailed} failed.`);
   }, 8_000));
 }
 
 function channelLockAllCommand(name, sendPermission) {
   return command(name, [], "moderation:channels", `${name} all text channels after explicit confirmation.`, withErrors(async (message, context, args, definition) => {
     if (!args.includes("--confirm")) throw new Error(`Add --confirm to proceed with ${name}.`);
-    const channels = [...message.guild.channels.cache.values()]
+    const allChannels = await message.guild.channels.fetch();
+    const channels = [...allChannels.values()]
       .filter((channel) => channel.isTextBased() && channel.permissionOverwrites);
     if (channels.length > 25) throw new Error("This server has more than 25 text channels; use per-channel lock/unlock instead.");
     await recheck(definition, message, context, args);
@@ -591,8 +615,10 @@ function voiceCommands() {
       if (!member.voice.channel) throw new Error("That member is not in a voice channel.");
       await recheck(definition, message, context, args);
       await member.voice[method](value, makeReason(args, 1));
-      const caseId = createCase(context.database, message, { targetId, action: name, reason: makeReason(args, 1) });
-      await reply(message, `${name} completed`, `Case: #${caseId}`);
+      const reason = makeReason(args, 1);
+      const caseId = createCase(context.database, message, { targetId, action: name, reason });
+      const dmSent = await notifyTarget(context.client, targetId, message.guild.name, name, reason, null, caseId);
+      await reply(message, `${name} completed`, `Case: #${caseId}\nDM: ${dmSent ? "delivered" : "could not be delivered"}`);
     }))),
     command("voicekick", ["vck", "disconnect"], "moderation:voice", "Disconnect a member from voice.", withErrors(async (message, context, args, definition) => {
       const targetId = parsedTarget(message, args[0]);
@@ -601,8 +627,10 @@ function voiceCommands() {
       if (!member.voice.channel) throw new Error("That member is not in a voice channel.");
       await recheck(definition, message, context, args);
       await member.voice.disconnect(makeReason(args, 1));
-      const caseId = createCase(context.database, message, { targetId, action: "voicekick", reason: makeReason(args, 1) });
-      await reply(message, "voicekick completed", `Case: #${caseId}`);
+      const reason = makeReason(args, 1);
+      const caseId = createCase(context.database, message, { targetId, action: "voicekick", reason });
+      const dmSent = await notifyTarget(context.client, targetId, message.guild.name, "voicekick", reason, null, caseId);
+      await reply(message, "voicekick completed", `Case: #${caseId}\nDM: ${dmSent ? "delivered" : "could not be delivered"}`);
     })),
     command("move", [], "moderation:voice", "Move a member to a voice channel.", withErrors(async (message, context, args, definition) => {
       const targetId = parsedTarget(message, args[0]);
@@ -653,9 +681,11 @@ function caseCommands() {
     }
     if (sub === "delete") {
       await recheck(definition, message, context, args);
-      context.database.prepare("UPDATE moderation_cases SET status = 'deleted' WHERE case_id = ?").run(caseId);
-      context.database.prepare("INSERT INTO audit_log (guild_id, actor_id, action, target_id, details) VALUES (?, ?, ?, ?, ?)")
-        .run(message.guild.id, message.author.id, "moderation_case_deleted", row.target_id, JSON.stringify({ caseId }));
+      context.database.transaction(() => {
+        context.database.prepare("UPDATE moderation_cases SET status = 'deleted' WHERE guild_id = ? AND case_id = ?").run(message.guild.id, caseId);
+        context.database.prepare("INSERT INTO audit_log (guild_id, actor_id, action, target_id, details) VALUES (?, ?, ?, ?, ?)")
+          .run(message.guild.id, message.author.id, "moderation_case_deleted", row.target_id, JSON.stringify({ caseId }));
+      })();
       await reply(message, `Case #${caseId} deleted`, "The case is hidden from normal listings; its audit trail is retained.");
       return;
     }
@@ -666,6 +696,7 @@ function caseCommands() {
       } else if (row.action === "timeout" || row.action === "mute" || row.action === "tempmute") {
         const member = await getTargetMember(message, row.target_id);
         if (!member) throw new Error("The member must be in the server to revoke their timeout.");
+        await assertHierarchy(message, member, context);
         await member.timeout(null, `Revoked by case #${caseId}`);
       } else if (row.action !== "warn") {
         throw new Error("This case has no reversible Discord action.");
@@ -743,10 +774,12 @@ function reportAndNoteCommands() {
       }
       if (!["resolve", "reject"].includes(sub)) throw new Error("Use report, report view, report resolve, or report reject.");
       await recheck(definition, message, context, args);
-      context.database.prepare("UPDATE moderation_reports SET status = ?, resolved_by = ?, resolution = ?, updated_at = CURRENT_TIMESTAMP WHERE report_id = ?")
-        .run(sub === "resolve" ? "resolved" : "rejected", message.author.id, makeReason(args, 2), reportId);
-      context.database.prepare("INSERT INTO audit_log (guild_id, actor_id, action, target_id, details) VALUES (?, ?, ?, ?, ?)")
-        .run(message.guild.id, message.author.id, `report_${sub}`, report.target_id, JSON.stringify({ reportId }));
+      context.database.transaction(() => {
+        context.database.prepare("UPDATE moderation_reports SET status = ?, resolved_by = ?, resolution = ?, updated_at = CURRENT_TIMESTAMP WHERE guild_id = ? AND report_id = ?")
+          .run(sub === "resolve" ? "resolved" : "rejected", message.author.id, makeReason(args, 2), message.guild.id, reportId);
+        context.database.prepare("INSERT INTO audit_log (guild_id, actor_id, action, target_id, details) VALUES (?, ?, ?, ?, ?)")
+          .run(message.guild.id, message.author.id, `report_${sub}`, report.target_id, JSON.stringify({ reportId }));
+      })();
       await reply(message, `Report #${reportId} ${sub === "resolve" ? "resolved" : "rejected"}`, "The report status was updated.");
     })),
     command("reports", [], "moderation:reports", "List open member reports.", withErrors(async (message, context) => {
@@ -760,10 +793,12 @@ function reportAndNoteCommands() {
       const note = makeReason(args, 1);
       if (note === "No reason provided") throw new Error("Provide note text.");
       await recheck(definition, message, context, args);
-      context.database.prepare("INSERT INTO moderation_notes (guild_id, target_id, moderator_id, note) VALUES (?, ?, ?, ?)")
-        .run(message.guild.id, targetId, message.author.id, note);
-      context.database.prepare("INSERT INTO audit_log (guild_id, actor_id, action, target_id, details) VALUES (?, ?, ?, ?, ?)")
-        .run(message.guild.id, message.author.id, "moderation_note_added", targetId, JSON.stringify({ note }));
+      context.database.transaction(() => {
+        context.database.prepare("INSERT INTO moderation_notes (guild_id, target_id, moderator_id, note) VALUES (?, ?, ?, ?)")
+          .run(message.guild.id, targetId, message.author.id, note);
+        context.database.prepare("INSERT INTO audit_log (guild_id, actor_id, action, target_id, details) VALUES (?, ?, ?, ?, ?)")
+          .run(message.guild.id, message.author.id, "moderation_note_added", targetId, JSON.stringify({ note }));
+      })();
       await reply(message, "Moderator note added", `Note recorded for ${targetId}.`);
     })),
     command("notes", ["modnotes"], "moderation:cases", "List moderator notes for a member.", withErrors(async (message, context, args) => {
@@ -811,9 +846,11 @@ export function startModerationExpiryWorker(client, database, { intervalMs = 15_
     if (running) return;
     running = true;
     try {
-      const due = database.prepare(`SELECT t.case_id, t.guild_id, t.target_id, t.action, t.status, c.expires_at, c.reason
+      const due = database.prepare(`SELECT t.case_id, t.guild_id, t.target_id, t.action, t.status, t.attempt_count, c.expires_at, c.reason
         FROM temporary_moderation t JOIN moderation_cases c ON c.case_id = t.case_id
-        WHERE (t.status = 'pending' AND t.expires_at <= CURRENT_TIMESTAMP) OR t.status = 'processing'
+        WHERE (t.status = 'pending' AND t.expires_at <= CURRENT_TIMESTAMP
+          AND (t.retry_after IS NULL OR t.retry_after <= CURRENT_TIMESTAMP))
+          OR t.status = 'processing'
         ORDER BY t.expires_at LIMIT 50`).all();
       for (const item of due) {
         if (item.status === "pending") {
@@ -823,22 +860,35 @@ export function startModerationExpiryWorker(client, database, { intervalMs = 15_
         try {
           const guild = client.guilds.cache.get(item.guild_id) ?? await client.guilds.fetch(item.guild_id);
           if (item.action === "ban") {
-            const existingBan = await guild.bans.fetch(item.target_id).catch(() => null);
+            let existingBan;
+            try {
+              existingBan = await guild.bans.fetch(item.target_id);
+            } catch (error) {
+              if (error?.code !== 10026) throw error;
+              existingBan = null;
+            }
             if (existingBan && existingBan.reason === item.reason) {
               await guild.members.unban(item.target_id, `Temporary ban expired (case #${item.case_id})`);
             } else if (existingBan) {
               throw new Error("The current ban reason no longer matches this temporary ban.");
             }
           } else {
-            const member = await guild.members.fetch(item.target_id);
-            const timeoutExpiresAt = member.communicationDisabledUntilTimestamp;
-            const scheduledExpiration = Date.parse(item.expires_at.replace(" ", "T") + "Z");
-            if (
-              timeoutExpiresAt &&
-              timeoutExpiresAt > Date.now() &&
-              timeoutExpiresAt <= scheduledExpiration + 5_000
-            ) {
-              await member.timeout(null, `Temporary timeout expired (case #${item.case_id})`);
+            let member;
+            try {
+              member = await guild.members.fetch(item.target_id);
+            } catch (error) {
+              if (error?.code !== 10007) throw error;
+            }
+            if (member) {
+              const timeoutExpiresAt = member.communicationDisabledUntilTimestamp;
+              const scheduledExpiration = Date.parse(item.expires_at.replace(" ", "T") + "Z");
+              if (
+                timeoutExpiresAt &&
+                timeoutExpiresAt > Date.now() &&
+                timeoutExpiresAt <= scheduledExpiration + 5_000
+              ) {
+                await member.timeout(null, `Temporary timeout expired (case #${item.case_id})`);
+              }
             }
           }
           database.transaction(() => {
@@ -848,8 +898,20 @@ export function startModerationExpiryWorker(client, database, { intervalMs = 15_
               .run(item.guild_id, client.user.id, "moderation_expired", item.target_id, JSON.stringify({ caseId: item.case_id }));
           })();
         } catch (error) {
-          database.prepare("UPDATE temporary_moderation SET status = 'failed', last_error = ? WHERE case_id = ? AND status = 'processing'")
-            .run(String(error?.code ?? error?.message ?? "Discord API error").slice(0, 300), item.case_id);
+          const attempts = item.attempt_count + 1;
+          const retryAfter = formatSqliteTimestamp(
+            new Date(Date.now() + Math.min(300_000, 15_000 * (2 ** item.attempt_count))),
+          );
+          database.prepare(`UPDATE temporary_moderation
+            SET status = ?, attempt_count = ?, retry_after = ?, last_error = ?
+            WHERE case_id = ? AND status = 'processing'`)
+            .run(
+              attempts >= 5 ? "failed" : "pending",
+              attempts,
+              retryAfter,
+              String(error?.code ?? error?.message ?? "Discord API error").slice(0, 300),
+              item.case_id,
+            );
         }
       }
     } finally {

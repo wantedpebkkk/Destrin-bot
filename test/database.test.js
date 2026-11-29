@@ -82,3 +82,37 @@ test("initializes guild settings and linked moderation action tables", () => {
     database.close();
   }
 });
+
+test("adds retry metadata to existing temporary moderation schedules", () => {
+  const directory = mkdtempSync(join(tmpdir(), "destrin-expiry-migration-"));
+  const path = join(directory, "legacy.sqlite");
+  const legacy = new Database(path);
+  legacy.exec(`
+    CREATE TABLE guild_settings (guild_id TEXT PRIMARY KEY);
+    CREATE TABLE temporary_moderation (
+      case_id INTEGER PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      last_error TEXT
+    );
+    INSERT INTO guild_settings VALUES ('guild-1');
+    INSERT INTO temporary_moderation
+      (case_id, guild_id, target_id, action, expires_at)
+      VALUES (1, 'guild-1', 'user-1', 'ban', '2099-01-01 00:00:00');
+  `);
+  legacy.close();
+
+  try {
+    const database = openDatabase(path);
+    const columns = new Set(database.pragma("table_info(temporary_moderation)").map(({ name }) => name));
+    assert.ok(columns.has("attempt_count"));
+    assert.ok(columns.has("retry_after"));
+    assert.equal(database.prepare("SELECT case_id FROM temporary_moderation").get().case_id, 1);
+    database.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -90,6 +90,8 @@ export function openDatabase(path) {
       expires_at TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      retry_after TEXT,
       last_error TEXT,
       FOREIGN KEY (case_id) REFERENCES moderation_cases(case_id),
       FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id)
@@ -139,6 +141,16 @@ export function openDatabase(path) {
     database.exec(
       "ALTER TABLE guild_settings ADD COLUMN additional_prefixes TEXT NOT NULL DEFAULT '[]'",
     );
+  }
+
+  const temporaryModerationColumns = new Set(
+    database.pragma("table_info(temporary_moderation)").map(({ name }) => name),
+  );
+  if (!temporaryModerationColumns.has("attempt_count")) {
+    database.exec("ALTER TABLE temporary_moderation ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!temporaryModerationColumns.has("retry_after")) {
+    database.exec("ALTER TABLE temporary_moderation ADD COLUMN retry_after TEXT");
   }
 
   return database;

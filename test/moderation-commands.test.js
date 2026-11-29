@@ -18,7 +18,7 @@ function role(position) {
   };
 }
 
-function setup({ targetPosition = 3, dmFails = true, kickFails = false } = {}) {
+function setup({ targetPosition = 3, dmFails = true, kickFails = false, banFetchFailures = 0 } = {}) {
   const database = openDatabase(":memory:");
   database.prepare("INSERT INTO guild_settings (guild_id) VALUES (?)").run(guildId);
   for (const permission of ["moderation:kick", "moderation:ban", "moderation:timeout", "moderation:purge"]) {
@@ -30,6 +30,8 @@ function setup({ targetPosition = 3, dmFails = true, kickFails = false } = {}) {
   const actions = [];
   const deletedMessages = [];
   const dmPayloads = [];
+  const activeBans = new Map();
+  let banFetchFailuresRemaining = banFetchFailures;
   const target = {
     id: targetId,
     user: { bot: false },
@@ -60,6 +62,7 @@ function setup({ targetPosition = 3, dmFails = true, kickFails = false } = {}) {
       },
       async unban(id) {
         actions.push(["unban", id]);
+        activeBans.delete(id);
       },
     },
   };
@@ -85,6 +88,16 @@ function setup({ targetPosition = 3, dmFails = true, kickFails = false } = {}) {
   });
   guild.members.ban = async (id, options) => {
     actions.push(["ban", id, options]);
+    activeBans.set(id, { user: { id }, reason: options.reason });
+  };
+  guild.bans = {
+    async fetch(id) {
+      if (banFetchFailuresRemaining > 0) {
+        banFetchFailuresRemaining -= 1;
+        throw new Error("temporary Discord outage");
+      }
+      return activeBans.get(id) ?? null;
+    },
   };
   const channel = {
     id: "100000000000000030",
@@ -106,6 +119,7 @@ function setup({ targetPosition = 3, dmFails = true, kickFails = false } = {}) {
   const handle = createMessageHandler({ registry, database, client, ownerId, clock: () => now });
   return {
     actions,
+    registry,
     deletedMessages,
     dmPayloads,
     client,
@@ -164,6 +178,7 @@ test("ban, aliases, purge, and mass-action confirmation use canonical handlers s
   const refusedMassban = message(`?massban <@${targetId}> --reason coordinated abuse`);
   await handle(refusedMassban);
   assert.equal(actions.filter(([name]) => name === "ban").length, 1);
+  assert.match(refusedMassban.replies[0].embeds[0].data.description, /--confirm/);
   advanceCooldown();
 
   const confirmedMassban = message(`?massban <@${targetId}> --confirm --reason coordinated abuse`);
@@ -197,7 +212,7 @@ test("unauthorized and higher-role targets never reach Discord punishment APIs",
   const blocked = elevated.message(`?kick <@${targetId}> reason`);
   await elevated.handle(blocked);
   assert.equal(elevated.actions.length, 0);
-  assert.match(blocked.replies[0].embeds[0].data.description, /target hierarchy/i);
+  assert.match(blocked.replies[0].embeds[0].data.description, /at or above yours/i);
   assert.equal(elevated.database.prepare("SELECT COUNT(*) AS count FROM moderation_cases").get().count, 0);
   elevated.database.close();
 });
@@ -233,4 +248,49 @@ test("temporary timeout persists an expiry and the worker restores and applies i
   assert.equal(database.prepare("SELECT status FROM temporary_moderation").get().status, "completed");
   assert.equal(database.prepare("SELECT status FROM moderation_cases").get().status, "expired");
   database.close();
+});
+
+test("temporary bans expire once and completed jobs are not replayed after restart", async () => {
+  const { database, handle, actions, message, client } = setup({ dmFails: false, banFetchFailures: 1 });
+  const request = message(`?tempban <@${targetId}> 1d repeated abuse`);
+  await handle(request);
+
+  assert.equal(database.prepare("SELECT action FROM temporary_moderation").get().action, "ban");
+  assert.equal(database.prepare("SELECT action FROM moderation_cases").get().action, "tempban");
+  database.prepare("UPDATE temporary_moderation SET expires_at = '2000-01-01 00:00:00'").run();
+
+  let stop = startModerationExpiryWorker(client, database, { intervalMs: 60_000 });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  stop();
+  assert.equal(actions.filter(([name]) => name === "unban").length, 0);
+  assert.equal(database.prepare("SELECT status FROM temporary_moderation").get().status, "pending");
+  assert.equal(database.prepare("SELECT attempt_count FROM temporary_moderation").get().attempt_count, 1);
+  database.prepare("UPDATE temporary_moderation SET retry_after = '2000-01-01 00:00:00'").run();
+
+  stop = startModerationExpiryWorker(client, database, { intervalMs: 60_000 });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  stop();
+  assert.equal(actions.filter(([name]) => name === "unban").length, 1);
+  assert.equal(database.prepare("SELECT status FROM temporary_moderation").get().status, "completed");
+  database.close();
+});
+
+test("all required moderation entry points and short aliases resolve to registered canonical commands", () => {
+  const { registry } = setup();
+  const required = [
+    "ban", "unban", "kick", "softban", "tempban", "hackban", "unhackban", "massban", "masskick",
+    "warn", "warnings", "clearwarnings", "timeout", "untimeout", "mute", "unmute", "tempmute",
+    "purge", "purgebots", "slowmode", "lock", "unlock", "hide", "unhide", "lockall", "unlockall",
+    "nick", "resetnick", "role", "massrole", "vcm", "vcmute", "voicemute", "vcum", "vunmute",
+    "voiceunmute", "vck", "voicekick", "deafen", "undeafen", "move", "disconnect", "modlogs",
+    "case", "cases", "reason", "history", "modhistory", "activecases", "modstats", "topmods",
+    "report", "reports", "note", "notes", "modnote", "modnotes",
+  ];
+  for (const name of required) {
+    assert.ok(registry.get(name), `${name} should resolve`);
+  }
+  assert.equal(registry.get("p"), registry.get("purge"));
+  assert.equal(registry.get("pb"), registry.get("purgebots"));
+  assert.equal(registry.get("voicemute"), registry.get("vcmute"));
+  assert.equal(registry.get("voiceunmute"), registry.get("vcunmute"));
 });

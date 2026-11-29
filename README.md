@@ -40,6 +40,8 @@ The moderation handlers and aliases are registered in the dynamic help system. C
 
 ## Project documents
 
+- [Master requirements](DESTRIN_MASTER_PROMPT.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Implementation roadmap](docs/ROADMAP.md)
 - [Database design](docs/DATABASE_DESIGN.md)
+- [Phase 3 moderation test matrix and staging procedure](docs/MODERATION_TEST_MATRIX.md)

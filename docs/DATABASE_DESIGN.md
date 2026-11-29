@@ -57,5 +57,5 @@ Stores private moderator notes scoped to a guild and target, with the author and
 
 - Database writes use prepared statements and transactions for related state/audit changes.
 - Keep authorization decisions out of the help renderer: command dispatch performs the same permission policy independently.
-- Add explicit versioned migrations before further schema changes. The current schema code includes only additive compatibility for the two new prefix columns.
+- Schema compatibility is handled through additive column migrations for existing prefix settings and temporary-moderation retry metadata. Add explicit versioned migrations before further schema changes.
 - Define retention and privacy policies for audit and moderation records before deploying to production.

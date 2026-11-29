@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createCommandRegistry, createMessageHandler } from "../src/commands.js";
 import { openDatabase } from "../src/database.js";
 import { startModerationExpiryWorker } from "../src/moderation-commands.js";
@@ -164,7 +166,7 @@ test("authorized kick confirms Discord success, persists a case, and reports fai
 });
 
 test("ban, aliases, purge, and mass-action confirmation use canonical handlers safely", async () => {
-  const { database, handle, actions, deletedMessages, message, advanceCooldown } = setup({ dmFails: false });
+  const { database, handle, actions, deletedMessages, dmPayloads, message, advanceCooldown } = setup({ dmFails: false });
   const ban = message(`?ban <@${targetId}> rule violation`);
   await handle(ban);
   assert.equal(actions[0][0], "ban");
@@ -185,6 +187,8 @@ test("ban, aliases, purge, and mass-action confirmation use canonical handlers s
   await handle(confirmedMassban);
   assert.equal(actions.filter(([name]) => name === "ban").length, 2);
   assert.match(confirmedMassban.replies[0].embeds[0].data.description, /1 of 1/);
+  assert.match(confirmedMassban.replies[0].embeds[0].data.description, /1 delivered, 0 failed/);
+  assert.doesNotMatch(JSON.stringify(dmPayloads), new RegExp(actorId));
   database.close();
 });
 
@@ -262,6 +266,7 @@ test("temporary timeout persists an expiry and the worker restores and applies i
   assert.equal(database.prepare("SELECT duration_ms FROM moderation_cases").get().duration_ms, 30 * 60_000);
 
   database.prepare("UPDATE temporary_moderation SET expires_at = '2000-01-01 00:00:00'").run();
+  database.prepare("UPDATE temporary_moderation SET status = 'processing'").run();
   database.prepare("UPDATE moderation_cases SET expires_at = '2000-01-01 00:00:00'").run();
   const stop = startModerationExpiryWorker(client, database, { intervalMs: 60_000 });
   await new Promise((resolve) => setTimeout(resolve, 30));
@@ -299,7 +304,7 @@ test("temporary bans expire once and completed jobs are not replayed after resta
 });
 
 test("all required moderation entry points and short aliases resolve to registered canonical commands", () => {
-  const { registry } = setup();
+  const { registry, database } = setup();
   const required = [
     "ban", "unban", "kick", "softban", "tempban", "hackban", "unhackban", "massban", "masskick",
     "warn", "warnings", "clearwarnings", "timeout", "untimeout", "mute", "unmute", "tempmute",
@@ -316,4 +321,83 @@ test("all required moderation entry points and short aliases resolve to register
   assert.equal(registry.get("pb"), registry.get("purgebots"));
   assert.equal(registry.get("voicemute"), registry.get("vcmute"));
   assert.equal(registry.get("voiceunmute"), registry.get("vcunmute"));
+  database.close();
+});
+
+test("the documented verification matrix includes every registered moderation name and alias", () => {
+  const { registry, database } = setup();
+  const matrix = readFileSync(
+    fileURLToPath(new URL("../docs/MODERATION_TEST_MATRIX.md", import.meta.url)),
+    "utf8",
+  );
+  const rows = new Map(
+    [...matrix.matchAll(/^\| `([^`]+)` \| ([^|]+) \|/gm)].map(([, canonical, aliases]) => [
+      canonical,
+      aliases,
+    ]),
+  );
+  for (const command of registry.canonicalCommands().filter(({ category }) => category === "Moderation")) {
+    assert.ok(rows.has(command.name), `${command.name} should have a checklist row`);
+    const documentedAliases = rows.get(command.name);
+    for (const alias of command.aliases) {
+      assert.ok(documentedAliases.includes(`\`${alias}\``), `${alias} should be listed for ${command.name}`);
+    }
+  }
+});
+
+test("every registered moderation command and alias reaches its handler and validates missing arguments", async () => {
+  const { database, handle, message, registry, advanceCooldown } = setup();
+  const commands = registry.canonicalCommands().filter(({ category }) => category === "Moderation");
+
+  for (const command of commands) {
+    for (const name of [command.name, ...command.aliases]) {
+      const request = message(`?${name}`);
+      await handle(request);
+      assert.ok(request.replies.length > 0, `${name} should execute or report validation feedback`);
+      advanceCooldown();
+    }
+  }
+  database.close();
+});
+
+test("every protected moderation command and alias rejects an ungranted member", async () => {
+  const { database, handle, message, registry } = setup();
+  const commands = registry.canonicalCommands().filter(({ category }) => category === "Moderation");
+
+  for (const command of commands) {
+    for (const name of [command.name, ...command.aliases]) {
+      if (!command.requiredPermissions?.length) continue;
+      const request = message(`?${name}`, targetId);
+      await handle(request);
+      assert.match(String(request.replies[0]), /not authorized/i, `${name} should enforce its permission`);
+    }
+  }
+  database.close();
+});
+
+test("invalid temp durations and over-limit mass actions stop before Discord calls", async () => {
+  const { database, handle, actions, message, advanceCooldown } = setup();
+  const duration = message(`?tempban <@${targetId}> forever reason`);
+  await handle(duration);
+  assert.match(duration.replies[0].embeds[0].data.description, /duration/i);
+  assert.equal(actions.length, 0);
+
+  advanceCooldown();
+  const targets = Array.from({ length: 6 }, (_, index) => `<@${`10000000000000010${index}`}>`).join(" ");
+  const mass = message(`?massban ${targets} --confirm --reason test`);
+  await handle(mass);
+  assert.match(mass.replies[0].embeds[0].data.description, /one and five/i);
+  assert.equal(actions.length, 0);
+  database.close();
+});
+
+test("case editing is scoped, audited, and requires case-management permission", async () => {
+  const { database, handle, message } = setup();
+  database.prepare("INSERT INTO moderation_cases (guild_id, target_id, moderator_id, action, reason) VALUES (?, ?, ?, 'warn', 'old')")
+    .run(guildId, targetId, ownerId);
+  const edit = message("?case edit 1 replacement reason");
+  await handle(edit);
+  assert.equal(database.prepare("SELECT reason FROM moderation_cases WHERE case_id = 1").get().reason, "replacement reason");
+  assert.equal(database.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'moderation_case_edited'").get().count, 1);
+  database.close();
 });

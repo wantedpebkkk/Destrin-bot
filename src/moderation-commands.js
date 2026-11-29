@@ -341,6 +341,8 @@ function addListCommands() {
     })),
     command("clearwarnings", [], "moderation:warn", "Clear active warnings for a member.", withErrors(async (message, context, args, definition) => {
       const targetId = parsedTarget(message, args[0]);
+      const member = await getTargetMember(message, targetId);
+      await assertHierarchy(message, member, context);
       const reason = makeReason(args, 1);
       await recheck(definition, message, context, args);
       const result = context.database
@@ -663,12 +665,12 @@ function caseCommands() {
   }));
   const one = command("case", [], casePermission, "View, edit, revoke, or delete a case.", withErrors(async (message, context, args, definition) => {
     const sub = args[0]?.toLowerCase();
-    const caseId = Number(sub === "view" || sub === "edit" || sub === "revoke" || sub === "delete" ? args[1] : args[0]);
+    const caseId = Number(sub === "view" || sub === "edit" || sub === "reason" || sub === "revoke" || sub === "delete" ? args[1] : args[0]);
     if (!Number.isSafeInteger(caseId) || caseId < 1) throw new Error("Provide a valid case number.");
     const row = context.database.prepare("SELECT * FROM moderation_cases WHERE guild_id = ? AND case_id = ?").get(message.guild.id, caseId);
     if (!row) throw new Error("That case was not found in this server.");
-    if (sub === "edit" || args[0]?.toLowerCase() === "reason") {
-      const reasonIndex = sub === "edit" ? 2 : 2;
+    if (sub === "edit" || sub === "reason") {
+      const reasonIndex = 2;
       const reason = makeReason(args, reasonIndex);
       await recheck(definition, message, context, args);
       context.database.transaction(() => {

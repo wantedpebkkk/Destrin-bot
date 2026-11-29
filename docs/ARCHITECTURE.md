@@ -33,7 +33,7 @@ The implementation follows the supplied Destrin prompt's Midnight Indigo visual 
 
 ## Current gaps
 
-`translate` remains unavailable until a privacy-reviewed provider is selected. Permission assignments can be created through the Phase 2 command workflow; management for unrelated global settings is not implemented. AutoMod/security, ticketing, configurable logging destinations, and community commands remain unavailable. Phase 3 handlers are registered and tested with mocks, but have not been exhaustively verified against a live Discord server; see [README](../README.md) and [roadmap](ROADMAP.md).
+`translate` remains unavailable until a privacy-reviewed provider is selected. Permission assignments can be created through the Phase 2 command workflow; management for unrelated global settings is not implemented. AutoMod/security, ticketing, configurable logging destinations, and community commands remain unavailable. Phase 3 handlers are registered and tested with mocks, but have not been exhaustively verified against a live Discord server. The command-level status and staging procedure are in the [moderation test matrix](MODERATION_TEST_MATRIX.md).
 
 ## Source layout
 

@@ -696,6 +696,8 @@ function caseCommands() {
           ? "moderation:ban"
           : ["timeout", "mute", "tempmute"].includes(row.action)
             ? "moderation:timeout"
+            : row.action === "warn"
+              ? "moderation:warn"
             : null;
       if (
         revokePermission &&

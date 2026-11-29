@@ -201,7 +201,7 @@ test("member reports can be submitted publicly while report review remains permi
 });
 
 test("case revocation cannot bypass the permission required for the punishment", async () => {
-  const { database, handle, actions, message } = setup();
+  const { database, handle, actions, message, advanceCooldown } = setup();
   database.prepare("DELETE FROM permission_grants WHERE target_id = ? AND permission = 'moderation:ban'").run(actorId);
   database.prepare("INSERT INTO moderation_cases (guild_id, target_id, moderator_id, action, reason) VALUES (?, ?, ?, 'ban', 'test ban')")
     .run(guildId, targetId, ownerId);
@@ -212,6 +212,14 @@ test("case revocation cannot bypass the permission required for the punishment",
   assert.equal(actions.filter(([name]) => name === "unban").length, 0);
   assert.match(revoke.replies[0].embeds[0].data.description, /moderation:ban/);
   assert.equal(database.prepare("SELECT status FROM moderation_cases WHERE case_id = 1").get().status, "active");
+
+  database.prepare("INSERT INTO moderation_cases (guild_id, target_id, moderator_id, action, reason) VALUES (?, ?, ?, 'warn', 'test warning')")
+    .run(guildId, targetId, ownerId);
+  advanceCooldown();
+  const revokeWarning = message("?case revoke 2");
+  await handle(revokeWarning);
+  assert.match(revokeWarning.replies[0].embeds[0].data.description, /moderation:warn/);
+  assert.equal(database.prepare("SELECT status FROM moderation_cases WHERE case_id = 2").get().status, "active");
   database.close();
 });
 

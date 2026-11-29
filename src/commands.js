@@ -1,5 +1,6 @@
 import { createGeneralCommands } from "./general-commands.js";
 import { createAuthorityCommands } from "./authority-commands.js";
+import { createModerationCommands } from "./moderation-commands.js";
 import { isCommandAuthorized } from "./permissions.js";
 import { createPrefixCommands } from "./prefix-commands.js";
 import { createRegistry } from "./registry.js";
@@ -9,6 +10,7 @@ export function createCommandRegistry(client, options = {}) {
     ...createGeneralCommands(client, options),
     ...createPrefixCommands(),
     ...createAuthorityCommands(),
+    ...createModerationCommands(),
   ]);
 }
 
@@ -96,6 +98,7 @@ export function createMessageHandler({
 
     const context = {
       client,
+      command,
       database,
       defaultPrefix,
       ownerId: typeof ownerId === "function" ? ownerId() : ownerId,

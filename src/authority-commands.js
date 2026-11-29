@@ -9,18 +9,30 @@ const color = 0x151b2b;
 const managementPermissionNames = new Set([
   "server:manage",
   "moderation:ban",
+  "moderation:cases",
+  "moderation:channels",
   "moderation:kick",
+  "moderation:nicknames",
   "moderation:purge",
+  "moderation:reports",
+  "moderation:roles",
   "moderation:timeout",
   "moderation:warn",
+  "moderation:voice",
 ]);
 const permissionDescriptions = new Map([
   ["server:manage", "Server Administrator — manage server configuration and moderation permissions."],
   ["moderation:ban", "Ban members."],
+  ["moderation:cases", "View and manage moderation cases and notes."],
+  ["moderation:channels", "Manage channel moderation controls."],
   ["moderation:kick", "Kick members."],
+  ["moderation:nicknames", "Manage member nicknames."],
   ["moderation:purge", "Purge messages."],
+  ["moderation:reports", "Review member reports."],
+  ["moderation:roles", "Manage member roles."],
   ["moderation:timeout", "Timeout members."],
   ["moderation:warn", "Warn members."],
+  ["moderation:voice", "Manage member voice state."],
 ]);
 const ownerDelegablePermissions = new Set([
   "authority:manage_bot_admin",

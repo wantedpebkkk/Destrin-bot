@@ -1,0 +1,236 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createCommandRegistry, createMessageHandler } from "../src/commands.js";
+import { openDatabase } from "../src/database.js";
+import { startModerationExpiryWorker } from "../src/moderation-commands.js";
+
+const actorId = "100000000000000001";
+const targetId = "100000000000000002";
+const guildId = "100000000000000010";
+const ownerId = "100000000000000011";
+
+function role(position) {
+  return {
+    position,
+    comparePositionTo(other) {
+      return this.position - other.position;
+    },
+  };
+}
+
+function setup({ targetPosition = 3, dmFails = true, kickFails = false } = {}) {
+  const database = openDatabase(":memory:");
+  database.prepare("INSERT INTO guild_settings (guild_id) VALUES (?)").run(guildId);
+  for (const permission of ["moderation:kick", "moderation:ban", "moderation:timeout", "moderation:purge"]) {
+    database
+      .prepare("INSERT INTO permission_grants (guild_id, target_type, target_id, permission, granted_by) VALUES (?, 'user', ?, ?, ?)")
+      .run(guildId, actorId, permission, ownerId);
+  }
+
+  const actions = [];
+  const deletedMessages = [];
+  const dmPayloads = [];
+  const target = {
+    id: targetId,
+    user: { bot: false },
+    roles: { highest: role(targetPosition) },
+    async kick(reason) {
+      actions.push(["kick", reason]);
+      if (kickFails) throw new Error("Discord rejected kick");
+    },
+    async timeout(duration, reason) {
+      actions.push(["timeout", duration, reason]);
+      this.communicationDisabledUntilTimestamp = duration === null ? null : Date.now() + duration;
+    },
+  };
+  const actor = { id: actorId, roles: { highest: role(10) } };
+  const botMember = { roles: { highest: role(20) } };
+  const guild = {
+    id: guildId,
+    name: "Test server",
+    ownerId,
+    members: {
+      async fetch(id) {
+        if (id === actorId) return actor;
+        if (id === targetId) return target;
+        throw new Error("Unknown member");
+      },
+      async fetchMe() {
+        return botMember;
+      },
+      async unban(id) {
+        actions.push(["unban", id]);
+      },
+    },
+  };
+  const client = {
+    user: { id: "100000000000000020" },
+    users: {
+      async fetch(id) {
+        return {
+          async send() {
+            if (dmFails) throw new Error("DM closed");
+          },
+        };
+      },
+    },
+    guilds: { cache: new Map([[guildId, guild]]) },
+  };
+  client.users.fetch = async (id) => ({
+    id,
+    async send(payload) {
+      dmPayloads.push(payload);
+      if (dmFails) throw new Error("DM closed");
+    },
+  });
+  guild.members.ban = async (id, options) => {
+    actions.push(["ban", id, options]);
+  };
+  const channel = {
+    id: "100000000000000030",
+    messages: {
+      async fetch() {
+        return new Map([
+          ["m1", { id: "m1", author: { bot: false }, content: "a" }],
+          ["m2", { id: "m2", author: { bot: false }, content: "b" }],
+        ]);
+      },
+    },
+    async bulkDelete(messages) {
+      deletedMessages.push(...messages);
+      return { size: messages.length };
+    },
+  };
+  const registry = createCommandRegistry(client);
+  let now = Date.now();
+  const handle = createMessageHandler({ registry, database, client, ownerId, clock: () => now });
+  return {
+    actions,
+    deletedMessages,
+    dmPayloads,
+    client,
+    database,
+    handle,
+    advanceCooldown() {
+      now += 10_000;
+    },
+    message(content, userId = actorId) {
+      const replies = [];
+      return {
+        author: { id: userId, bot: false },
+        content,
+        guild,
+        channel,
+        member: { roles: { cache: new Map() } },
+        mentions: {
+          users: {
+            first: () => ({ id: targetId, toString: () => `<@${targetId}>` }),
+          },
+        },
+        replies,
+        async reply(value) {
+          replies.push(value);
+        },
+      };
+    },
+  };
+}
+
+test("authorized kick confirms Discord success, persists a case, and reports failed DMs", async () => {
+  const { database, handle, actions, message, dmPayloads } = setup();
+  const request = message(`?kick <@${targetId}> repeated spam`);
+  await handle(request);
+
+  assert.equal(actions[0][0], "kick");
+  assert.equal(database.prepare("SELECT COUNT(*) AS count FROM moderation_cases WHERE action = 'kick'").get().count, 1);
+  assert.match(request.replies[0].embeds[0].data.description, /DM: could not be delivered/);
+  assert.match(request.replies[0].embeds[0].data.description, /Case: #1/);
+  assert.doesNotMatch(JSON.stringify(dmPayloads), new RegExp(actorId));
+  database.close();
+});
+
+test("ban, aliases, purge, and mass-action confirmation use canonical handlers safely", async () => {
+  const { database, handle, actions, deletedMessages, message, advanceCooldown } = setup({ dmFails: false });
+  const ban = message(`?ban <@${targetId}> rule violation`);
+  await handle(ban);
+  assert.equal(actions[0][0], "ban");
+  assert.equal(database.prepare("SELECT action FROM moderation_cases ORDER BY case_id DESC LIMIT 1").get().action, "ban");
+
+  const purge = message("?p 2");
+  await handle(purge);
+  assert.equal(deletedMessages.length, 2);
+  assert.equal(database.prepare("SELECT action FROM moderation_cases WHERE action = 'purge_all'").get().action, "purge_all");
+
+  const refusedMassban = message(`?massban <@${targetId}> --reason coordinated abuse`);
+  await handle(refusedMassban);
+  assert.equal(actions.filter(([name]) => name === "ban").length, 1);
+  advanceCooldown();
+
+  const confirmedMassban = message(`?massban <@${targetId}> --confirm --reason coordinated abuse`);
+  await handle(confirmedMassban);
+  assert.equal(actions.filter(([name]) => name === "ban").length, 2);
+  assert.match(confirmedMassban.replies[0].embeds[0].data.description, /1 of 1/);
+  database.close();
+});
+
+test("member reports can be submitted publicly while report review remains permission-gated", async () => {
+  const { database, handle, message } = setup();
+  const submitted = message(`?report <@${targetId}> repeated harassment`, targetId);
+  await handle(submitted);
+  assert.equal(database.prepare("SELECT COUNT(*) AS count FROM moderation_reports").get().count, 1);
+
+  const view = message("?report view 1", targetId);
+  await handle(view);
+  assert.match(view.replies[0], /not authorized/i);
+  database.close();
+});
+
+test("unauthorized and higher-role targets never reach Discord punishment APIs", async () => {
+  const unauthorized = setup();
+  const denied = unauthorized.message(`?kick <@${targetId}> reason`, "100000000000000099");
+  await unauthorized.handle(denied);
+  assert.equal(unauthorized.actions.length, 0);
+  assert.match(denied.replies[0], /not authorized/i);
+  unauthorized.database.close();
+
+  const elevated = setup({ targetPosition: 10 });
+  const blocked = elevated.message(`?kick <@${targetId}> reason`);
+  await elevated.handle(blocked);
+  assert.equal(elevated.actions.length, 0);
+  assert.match(blocked.replies[0].embeds[0].data.description, /target hierarchy/i);
+  assert.equal(elevated.database.prepare("SELECT COUNT(*) AS count FROM moderation_cases").get().count, 0);
+  elevated.database.close();
+});
+
+test("failed Discord punishment does not create a successful case", async () => {
+  const { database, handle, actions, message } = setup({ kickFails: true });
+  const request = message(`?kick <@${targetId}> reason`);
+  await handle(request);
+
+  assert.equal(actions.length, 1);
+  assert.equal(database.prepare("SELECT COUNT(*) AS count FROM moderation_cases").get().count, 0);
+  assert.match(request.replies[0].embeds[0].data.title, /failed/i);
+  database.close();
+});
+
+test("temporary timeout persists an expiry and the worker restores and applies it", async () => {
+  const { database, handle, actions, message, client } = setup({ dmFails: false });
+  const request = message(`?timeout <@${targetId}> 30m repeated spam`);
+  await handle(request);
+
+  const scheduled = database.prepare("SELECT case_id, action, status FROM temporary_moderation").get();
+  assert.equal(scheduled.action, "timeout");
+  assert.equal(scheduled.status, "pending");
+  assert.equal(database.prepare("SELECT duration_ms FROM moderation_cases").get().duration_ms, 30 * 60_000);
+
+  database.prepare("UPDATE temporary_moderation SET expires_at = '2000-01-01 00:00:00'").run();
+  database.prepare("UPDATE moderation_cases SET expires_at = '2000-01-01 00:00:00'").run();
+  const stop = startModerationExpiryWorker(client, database, { intervalMs: 60_000 });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  stop();
+
+  assert.equal(actions.filter(([name]) => name === "timeout").length, 1);
+  assert.equal(database.prepare("SELECT status FROM temporary_moderation").get().status, "completed");
+  assert.equal(database.prepare("SELECT status FROM moderation_cases").get().status, "expired");
+  database.close();
+});

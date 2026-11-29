@@ -2,6 +2,7 @@ import { Client, Events, GatewayIntentBits } from "discord.js";
 import { createCommandRegistry, createMessageHandler } from "./commands.js";
 import { loadConfig } from "./config.js";
 import { openDatabase } from "./database.js";
+import { startModerationExpiryWorker } from "./moderation-commands.js";
 
 const config = loadConfig();
 const database = openDatabase(config.databasePath);
@@ -16,6 +17,7 @@ const client = new Client({
 
 const registry = createCommandRegistry(client, { supportUrl: config.supportUrl });
 const owner = { id: null };
+let stopModerationExpiryWorker = () => {};
 const handleMessage = createMessageHandler({
   registry,
   database,
@@ -33,6 +35,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     readyClient.application.owner?.id ??
     readyClient.application.team?.ownerId ??
     null;
+  stopModerationExpiryWorker = startModerationExpiryWorker(client, database);
   console.info(`Logged in as ${readyClient.user.tag}`);
 });
 
@@ -44,6 +47,7 @@ client.on(Events.MessageCreate, (message) => {
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.once(signal, () => {
+    stopModerationExpiryWorker();
     database.close();
     client.destroy();
     process.exit(0);

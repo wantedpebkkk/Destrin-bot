@@ -62,6 +62,69 @@ export function openDatabase(path) {
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id)
     );
+
+    CREATE TABLE IF NOT EXISTS moderation_cases (
+      case_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      moderator_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT 'No reason provided',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      duration_ms INTEGER,
+      expires_at TEXT,
+      status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'expired', 'revoked', 'deleted')),
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id)
+    );
+    CREATE INDEX IF NOT EXISTS moderation_cases_guild_created
+      ON moderation_cases(guild_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS moderation_cases_target
+      ON moderation_cases(guild_id, target_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS temporary_moderation (
+      case_id INTEGER PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      action TEXT NOT NULL CHECK (action IN ('ban', 'timeout')),
+      expires_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
+      last_error TEXT,
+      FOREIGN KEY (case_id) REFERENCES moderation_cases(case_id),
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id)
+    );
+    CREATE INDEX IF NOT EXISTS temporary_moderation_due
+      ON temporary_moderation(status, expires_at);
+
+    CREATE TABLE IF NOT EXISTS moderation_reports (
+      report_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      reporter_id TEXT NOT NULL,
+      target_id TEXT,
+      details TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open', 'resolved', 'rejected')),
+      resolved_by TEXT,
+      resolution TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id)
+    );
+    CREATE INDEX IF NOT EXISTS moderation_reports_open
+      ON moderation_reports(guild_id, status, report_id DESC);
+
+    CREATE TABLE IF NOT EXISTS moderation_notes (
+      note_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      moderator_id TEXT NOT NULL,
+      note TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id)
+    );
+    CREATE INDEX IF NOT EXISTS moderation_notes_target
+      ON moderation_notes(guild_id, target_id, note_id DESC);
   `);
 
   const settingsColumns = new Set(

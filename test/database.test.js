@@ -18,8 +18,13 @@ test("initializes guild settings and linked moderation action tables", () => {
       "audit_log",
       "guild_settings",
       "moderation_actions",
+      "moderation_cases",
+      "moderation_notes",
+      "moderation_reports",
       "no_prefix_grants",
       "permission_grants",
+      "sqlite_sequence",
+      "temporary_moderation",
     ]);
 
     database
@@ -66,6 +71,13 @@ test("initializes guild settings and linked moderation action tables", () => {
         rmSync(directory, { recursive: true, force: true });
       }
     });
+
+    const caseColumns = database
+      .pragma("table_info(moderation_cases)")
+      .map(({ name }) => name);
+    assert.ok(caseColumns.includes("duration_ms"));
+    assert.ok(caseColumns.includes("expires_at"));
+    assert.ok(caseColumns.includes("status"));
   } finally {
     database.close();
   }

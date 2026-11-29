@@ -43,7 +43,7 @@ Each confirmed moderation action receives an autoincremented case ID and stores 
 
 ### `temporary_moderation`
 
-One row per temporary ban or timeout links a case to its guild, target, action, expiry, processing status, retry count/backoff, and last error. Status transitions are conditional and persisted (`pending`, `processing`, `completed`, `failed`) to prevent simultaneous workers from claiming the same expiration. Startup polling restores due pending work and reconciles interrupted work with Discord state; transient failures are retried with bounded exponential backoff and eventually marked failed. Discord timeouts expire natively; the worker avoids clearing a newer timeout.
+One row per temporary ban or timeout links a case to its guild, target, action, immutable punishment reason, expiry, processing status, retry count/backoff, and last error. Status transitions are conditional and persisted (`pending`, `processing`, `completed`, `failed`) to prevent simultaneous workers from claiming the same expiration. Startup polling restores due pending work and reconciles interrupted work with Discord state; transient failures are retried with bounded exponential backoff and eventually marked failed. Discord timeouts expire natively; the worker avoids clearing a newer timeout. Editing a case's display reason does not change the stored punishment reason used for expiry verification.
 
 ### `moderation_reports`
 

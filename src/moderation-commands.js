@@ -152,9 +152,16 @@ function createCase(database, message, { targetId, action, reason, durationMs = 
     if (expiresAt) {
       database
         .prepare(
-          "INSERT INTO temporary_moderation (case_id, guild_id, target_id, action, expires_at) VALUES (?, ?, ?, ?, ?)",
+          "INSERT INTO temporary_moderation (case_id, guild_id, target_id, action, expires_at, punishment_reason) VALUES (?, ?, ?, ?, ?, ?)",
         )
-        .run(caseId, message.guild.id, targetId, action === "tempban" ? "ban" : "timeout", expiresAt);
+        .run(
+          caseId,
+          message.guild.id,
+          targetId,
+          action === "tempban" ? "ban" : "timeout",
+          expiresAt,
+          reason,
+        );
     }
     return caseId;
   })();
@@ -862,7 +869,7 @@ export function startModerationExpiryWorker(client, database, { intervalMs = 15_
     if (running) return;
     running = true;
     try {
-      const due = database.prepare(`SELECT t.case_id, t.guild_id, t.target_id, t.action, t.status, t.attempt_count, c.expires_at, c.reason
+      const due = database.prepare(`SELECT t.case_id, t.guild_id, t.target_id, t.action, t.status, t.attempt_count, t.punishment_reason, c.expires_at
         FROM temporary_moderation t JOIN moderation_cases c ON c.case_id = t.case_id
         WHERE (t.status = 'pending' AND t.expires_at <= CURRENT_TIMESTAMP
           AND (t.retry_after IS NULL OR t.retry_after <= CURRENT_TIMESTAMP))
@@ -883,7 +890,7 @@ export function startModerationExpiryWorker(client, database, { intervalMs = 15_
               if (error?.code !== 10026) throw error;
               existingBan = null;
             }
-            if (existingBan && existingBan.reason === item.reason) {
+            if (existingBan && existingBan.reason === item.punishment_reason) {
               await guild.members.unban(item.target_id, `Temporary ban expired (case #${item.case_id})`);
             } else if (existingBan) {
               throw new Error("The current ban reason no longer matches this temporary ban.");

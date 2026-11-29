@@ -88,6 +88,7 @@ export function openDatabase(path) {
       target_id TEXT NOT NULL,
       action TEXT NOT NULL CHECK (action IN ('ban', 'timeout')),
       expires_at TEXT NOT NULL,
+      punishment_reason TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
       attempt_count INTEGER NOT NULL DEFAULT 0,
@@ -152,6 +153,15 @@ export function openDatabase(path) {
   if (!temporaryModerationColumns.has("retry_after")) {
     database.exec("ALTER TABLE temporary_moderation ADD COLUMN retry_after TEXT");
   }
+  if (!temporaryModerationColumns.has("punishment_reason")) {
+    database.exec("ALTER TABLE temporary_moderation ADD COLUMN punishment_reason TEXT NOT NULL DEFAULT ''");
+  }
+  database.exec(`UPDATE temporary_moderation
+    SET punishment_reason = COALESCE(
+      (SELECT reason FROM moderation_cases WHERE moderation_cases.case_id = temporary_moderation.case_id),
+      ''
+    )
+    WHERE punishment_reason = ''`);
   database.exec(`UPDATE temporary_moderation
     SET status = 'pending', retry_after = NULL
     WHERE status = 'failed' AND attempt_count = 0`);

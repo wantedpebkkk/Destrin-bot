@@ -110,10 +110,12 @@ test("adds retry metadata to existing temporary moderation schedules", () => {
     const columns = new Set(database.pragma("table_info(temporary_moderation)").map(({ name }) => name));
     assert.ok(columns.has("attempt_count"));
     assert.ok(columns.has("retry_after"));
-    const restored = database.prepare("SELECT case_id, status, retry_after FROM temporary_moderation").get();
+    assert.ok(columns.has("punishment_reason"));
+    const restored = database.prepare("SELECT case_id, status, retry_after, punishment_reason FROM temporary_moderation").get();
     assert.equal(restored.case_id, 1);
     assert.equal(restored.status, "pending");
     assert.equal(restored.retry_after, null);
+    assert.equal(restored.punishment_reason, "");
     database.close();
   } finally {
     rmSync(directory, { recursive: true, force: true });

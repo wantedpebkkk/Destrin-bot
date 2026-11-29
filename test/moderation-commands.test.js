@@ -278,13 +278,19 @@ test("temporary timeout persists an expiry and the worker restores and applies i
   database.close();
 });
 
-test("temporary bans expire once and completed jobs are not replayed after restart", async () => {
-  const { database, handle, actions, message, client } = setup({ dmFails: false, banFetchFailures: 1 });
+test("temporary bans retain immutable expiry metadata across case edits and retry after restart", async () => {
+  const { database, handle, actions, message, client, advanceCooldown } = setup({ dmFails: false, banFetchFailures: 1 });
   const request = message(`?tempban <@${targetId}> 1d repeated abuse`);
   await handle(request);
 
   assert.equal(database.prepare("SELECT action FROM temporary_moderation").get().action, "ban");
   assert.equal(database.prepare("SELECT action FROM moderation_cases").get().action, "tempban");
+  assert.equal(database.prepare("SELECT punishment_reason FROM temporary_moderation").get().punishment_reason, "repeated abuse");
+  const editReason = message("?reason 1 corrected display reason");
+  await handle(editReason);
+  assert.equal(database.prepare("SELECT reason FROM moderation_cases").get().reason, "corrected display reason");
+  assert.equal(database.prepare("SELECT punishment_reason FROM temporary_moderation").get().punishment_reason, "repeated abuse");
+  advanceCooldown();
   database.prepare("UPDATE temporary_moderation SET expires_at = '2000-01-01 00:00:00'").run();
 
   let stop = startModerationExpiryWorker(client, database, { intervalMs: 60_000 });

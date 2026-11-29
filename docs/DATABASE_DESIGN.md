@@ -53,9 +53,18 @@ Stores user-submitted reports, optional target, details, open/resolved/rejected 
 
 Stores private moderator notes scoped to a guild and target, with the author and creation timestamp. Additions are also written to `audit_log`.
 
+### AutoMod
+
+- `automod_settings` stores one enabled flag and JSON policy per server. Modules are disabled until explicitly enabled by an authorized server manager.
+- `automod_lists` stores unique server-scoped whitelist and blacklist entries. Whitelisted users/roles/channels are exempt; blacklisted terms/domains inform the detectors.
+- `automod_events` stores one unique `(guild_id, message_id, module)` claim and action result. The unique constraint prevents duplicate event delivery from repeating a Discord action. A confirmed AutoMod action also creates a `moderation_cases` row and compatibility `moderation_actions` row.
+
+AutoMod's short-window spam and duplicate counters are in memory; event deduplication and policy persist across restarts. A claim recorded before an interrupted Discord API call is not retried automatically, favoring at-most-once actions. See [AutoMod](AUTOMOD.md) for user commands, detection behavior, privacy, and remaining limitations.
+
 ## Operational notes
 
 - Database writes use prepared statements and transactions for related state/audit changes.
 - Keep authorization decisions out of the help renderer: command dispatch performs the same permission policy independently.
 - Schema compatibility is handled through additive column migrations for existing prefix settings and temporary-moderation retry metadata. Add explicit versioned migrations before further schema changes.
+- AutoMod tables are initialized idempotently for both new and existing SQLite databases.
 - Define retention and privacy policies for audit and moderation records before deploying to production.

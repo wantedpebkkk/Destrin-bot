@@ -159,6 +159,50 @@ Test every implemented moderation command and alias for dispatch, authorization,
 
 Run the complete existing test suite, dependency vulnerability checks, secret scanning, and CodeQL after final code changes. Report implemented commands, individually tested commands, automated and live results, security scan results, remaining bugs/limitations, changed files, and commit hashes. Do not mark Phase 3 complete until required checks pass or unavailable external verification is explicitly documented.
 
-## 11. Other named feature families
+## 11. AutoMod
 
-The supplied project overview requires security/AutoMod, automation, ticket management, logging, and community features, but does not provide their detailed command lists, workflows, or acceptance criteria in the requirements consolidated above. Do not invent those details or represent these feature families as implemented; obtain a detailed specification before implementing them.
+Implement per-server configurable detection for bad words, spam, duplicate messages, excessive capitals/emojis, mass mentions, invite links, suspicious links, advertisements, and attachment restrictions. Support warning, deletion, timeout, and other permitted responses; whitelist/blacklist and exemption rules; false-positive handling; logging; persistent configuration; and protection from bypasses and repeated execution.
+
+Commands: `automod`, `automod enable`, `automod disable`, `automod config`, `automod whitelist`, `automod blacklist`, `automod test`, and `automod status`. Only advertise and document actual implemented behavior.
+
+## 12. Anti-Nuke and server security
+
+Provide configurable detection and response for unauthorized bans/kicks, channel/role create or delete, webhook and bot abuse, administrator/permission changes, raids, spam, mass mentions, invite spam, suspicious links, and alt-account risk signals. Alt-account signals must not be presented as certainty. Support security whitelists, quarantine, emergency lockdown, alerts, automated responses, security audit logs, recovery procedures, and commands `security`, `antiraid`, `antinuke`, `whitelist`, `quarantine`, `unquarantine`, `securitylogs`, `securitytest`, `lockdown`, and `unlockdown` with the supplied enable/disable/config operations.
+
+## 13. Logging
+
+Support independent persistent destinations and enable/disable controls for messages, members, moderation, roles, channels, voice, server, security, and bot events. Include log setup/configuration/testing, structured embeds, error handling, and privacy controls for optional message-content logging.
+
+Commands: `logging`, `logging setup`, `logging set`, `logging disable`, `logging enable`, `logging config`, and `logging test`.
+
+## 14. Discord-native ticket system
+
+Do not build an external website/dashboard. Use original Destrin branding; do not add priority levels or priority selectors. Support multiple configurable panels with titles, descriptions, colors, footers, emojis, buttons or dropdowns, ticket categories/questions, support and notification roles, channel naming, transcript destinations, preview, and publication. `ticket panel create` must provide a Discord-native interactive setup wizard (embeds, controls, selectors, and modals) including confirmation and selected-channel publishing.
+
+Support the specified panel/category/staff commands and ticket lifecycle commands: claim/unclaim, add/remove users, rename, close/reopen/delete, and transcript. Tickets require unique IDs, private creator/staff access, optional close reasons, HTML transcripts and delivery, logs, limits/cooldowns, inactivity reminders, optional auto-close, statistics, and optional feedback. Persist panels, configuration, tickets, and transcript references across restarts. Recheck permissions for every component interaction.
+
+## 15. Server management and community
+
+Implement in-Discord configuration for welcome/goodbye messages, autoroles, reaction/button/self roles, verification, invite tracking, member counters, announcements and schedules, sticky messages, temporary text/voice channels, embed building, and server settings.
+
+Community features include suggestions and staff review/voting, polls with configurable durations, giveaways with transparent random winner selection and rerolls (never gambling/betting), starboard, and leaderboards.
+
+## 16. General, owner, persistence, and presentation
+
+Complete the named public utilities and information commands, including reminder/shard/status commands. Avatar and banner support the caller and mentioned users. Translation remains unavailable unless a suitable provider is configured and privacy reviewed.
+
+Implement protected Actual Bot Owner commands: `owner`, `authority`, `globalconfig`, `globalstats`, `servers`, `blacklist add|remove|list`, `maintenance`, `shutdown`, and `restart`. Extra Owner and Bot Admin actions must stay within separately delegated permission boundaries. Audit all global administrative actions.
+
+Persist server prefixes, No-Prefix grants, authority, permission configuration, moderation state, tickets, AutoMod/security/logging settings, server configuration, announcements, reminders, giveaways, and community data. Provide safe additive/versioned migrations, backups, validation, recovery, duplicate-job prevention, indexing, and transaction safety. Never store secrets in public configuration.
+
+Use the Midnight Indigo palette specified above and consistent, restrained Discord-native embeds, interactions, confirmations, pagination, and clear success/failure states.
+
+## 17. Project-wide security, quality, and acceptance
+
+Validate all input, enforce authorization server-side, respect Discord role hierarchy, handle API/database failures, prevent escalation and duplicate execution, apply cooldowns/rate limits, protect private data, handle missing permissions, and keep bulk actions bounded and confirmed. Never report success before Discord confirms it. Never show ordinary users internal stack traces.
+
+Test every command and alias for success, invalid input, unauthorized access, permission/hierarchy/API/database errors, interaction expiration, restart recovery, and relevant concurrency. Add integration and migration tests. Run full tests, dependency audit, secret scanning, CodeQL, startup/build validation, and prepare safe separate-server staging tests. Mark live tests **NOT RUN** when credentials or a staging server are unavailable; never fabricate verification.
+
+Maintain README, this specification, CHANGELOG, CONTRIBUTING, and individual documentation for architecture, branding, permissions, prefixes, help, registry, moderation/notifications, security, AutoMod, logging, server management, tickets, community, database, reliability, testing, and deployment. Keep documents synchronized with actual functionality and explicitly list incomplete features and limitations.
+
+Destrin is not complete because commands merely exist or mocks pass. Completion requires all specified feature families, permissions, integrations, persistence, interactive workflows, tests, security checks, synchronized documentation, and live staging where available. If work cannot be completed within the execution limit, report implemented and verified work, incomplete scope, exact test/security results, and the next tasks without claiming production readiness.

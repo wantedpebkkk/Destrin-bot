@@ -128,6 +128,46 @@ export function openDatabase(path) {
     );
     CREATE INDEX IF NOT EXISTS moderation_notes_target
       ON moderation_notes(guild_id, target_id, note_id DESC);
+
+    CREATE TABLE IF NOT EXISTS automod_settings (
+      guild_id TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+      config_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS automod_lists (
+      id INTEGER PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      list_type TEXT NOT NULL CHECK (list_type IN ('whitelist', 'blacklist')),
+      entry_type TEXT NOT NULL CHECK (entry_type IN ('user', 'role', 'channel', 'term', 'domain')),
+      value TEXT NOT NULL,
+      added_by TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (guild_id, list_type, entry_type, value),
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS automod_lists_lookup
+      ON automod_lists(guild_id, list_type, entry_type);
+
+    CREATE TABLE IF NOT EXISTS automod_events (
+      id INTEGER PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      module TEXT NOT NULL,
+      action TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('processing', 'completed', 'failed')),
+      result TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      completed_at TEXT,
+      UNIQUE (guild_id, message_id, module),
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS automod_events_recent
+      ON automod_events(guild_id, created_at DESC);
   `);
 
   const settingsColumns = new Set(

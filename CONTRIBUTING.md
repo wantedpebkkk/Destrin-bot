@@ -1,0 +1,16 @@
+# Contributing
+
+## Requirements
+
+- Node.js 22 or newer.
+- Install the locked dependencies with `npm ci`.
+- Set `DISCORD_TOKEN` only in the local process environment when running the bot. Never commit tokens or credentials.
+
+## Development and validation
+
+- Run the existing automated suite with `npm test` (`node:test`).
+- No separate lint or build script is currently defined in `package.json`.
+- Add focused tests for behavior and failure paths; use mocked Discord objects for automated tests. Only use a separate staging server for live Discord validation.
+- Keep server data scoped by guild, use prepared SQLite statements and transactions for related writes, and audit permission/configuration changes.
+- Preserve the canonical command registry: aliases resolve to one command definition and share its handler, authorization, and cooldown.
+- Update the relevant documentation and changelog when behavior changes. Clearly document incomplete behavior and never advertise a placeholder as implemented.

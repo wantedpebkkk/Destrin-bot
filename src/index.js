@@ -3,6 +3,7 @@ import { createCommandRegistry, createMessageHandler } from "./commands.js";
 import { loadConfig } from "./config.js";
 import { openDatabase } from "./database.js";
 import { startModerationExpiryWorker } from "./moderation-commands.js";
+import { handleAutoModMessage } from "./automod.js";
 
 const config = loadConfig();
 const database = openDatabase(config.databasePath);
@@ -40,9 +41,14 @@ client.once(Events.ClientReady, async (readyClient) => {
 });
 
 client.on(Events.MessageCreate, (message) => {
-  handleMessage(message).catch((error) => {
-    console.error("Command execution failed:", error);
-  });
+  handleMessage(message)
+    .then((wasCommand) => {
+      if (wasCommand) return;
+      return handleAutoModMessage(message, database);
+    })
+    .catch((error) => {
+      console.error("Message processing failed:", error);
+    });
 });
 
 for (const signal of ["SIGINT", "SIGTERM"]) {

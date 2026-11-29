@@ -1,6 +1,7 @@
 import { createGeneralCommands } from "./general-commands.js";
 import { createAuthorityCommands } from "./authority-commands.js";
 import { createModerationCommands } from "./moderation-commands.js";
+import { createAutoModCommands } from "./automod.js";
 import { isCommandAuthorized } from "./permissions.js";
 import { createPrefixCommands } from "./prefix-commands.js";
 import { createRegistry } from "./registry.js";
@@ -11,6 +12,7 @@ export function createCommandRegistry(client, options = {}) {
     ...createPrefixCommands(),
     ...createAuthorityCommands(),
     ...createModerationCommands(),
+    ...createAutoModCommands(),
   ]);
 }
 
@@ -64,7 +66,7 @@ export function createMessageHandler({
   const cooldowns = new Map();
   return async function handleMessage(message) {
     if (message.author.bot || !message.content) {
-      return;
+      return false;
     }
 
     const prefixes = getConfiguredPrefixes(message, database, defaultPrefix);
@@ -85,15 +87,15 @@ export function createMessageHandler({
       }
       usedPrefix = "";
     } else {
-      return;
+      return false;
     }
 
     if (!parsed) {
-      return;
+      return false;
     }
     const command = registry.get(parsed.name);
     if (!command) {
-      return;
+      return false;
     }
 
     const context = {
@@ -110,11 +112,11 @@ export function createMessageHandler({
     };
     if (!(await isCommandAuthorized(command, { ...context, message }, parsed.args))) {
       await message.reply("You are not authorized to use that command.");
-      return;
+      return true;
     }
     if (command.availability === "unavailable") {
       await command.execute(message, context, parsed.args);
-      return;
+      return true;
     }
 
     const cooldownMs = command.cooldownMs ?? 0;
@@ -123,12 +125,13 @@ export function createMessageHandler({
     const expiresAt = cooldowns.get(cooldownKey) ?? 0;
     if (expiresAt > now) {
       await message.reply(`Please wait ${((expiresAt - now) / 1000).toFixed(1)}s before using that command again.`);
-      return;
+      return true;
     }
     if (cooldownMs > 0) {
       cooldowns.set(cooldownKey, now + cooldownMs);
     }
 
     await command.execute(message, context, parsed.args);
+    return true;
   };
 }

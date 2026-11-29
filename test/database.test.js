@@ -16,6 +16,9 @@ test("initializes guild settings and linked moderation action tables", () => {
       .map(({ name }) => name);
     assert.deepEqual(tables, [
       "audit_log",
+      "automod_events",
+      "automod_lists",
+      "automod_settings",
       "guild_settings",
       "moderation_actions",
       "moderation_cases",

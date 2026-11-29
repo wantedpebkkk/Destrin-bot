@@ -1,30 +1,45 @@
 # Database design
 
-> **Provisional:** This schema is only a starting point because the authoritative master prompt and supporting documents are absent. Review it against those requirements before treating it as the final data model.
+SQLite is used for this initial single-process deployment. WAL mode and foreign-key enforcement are enabled. Discord snowflake identifiers are stored as text to avoid integer precision issues. Existing `guild_settings` tables are updated additively when the new prefix columns are first used.
 
-SQLite is used for the initial single-process deployment. WAL mode and foreign-key enforcement are enabled. Store Discord snowflake identifiers as text to avoid integer precision and range issues across runtimes.
-
-## Initial tables
+## Tables
 
 ### `guild_settings`
 
 | Column | Type | Purpose |
 | --- | --- | --- |
 | `guild_id` | `TEXT PRIMARY KEY` | Discord server identifier |
-| `command_prefix` | `TEXT NOT NULL` | Per-server prefix; initially defaults to `?` |
-| `created_at` | `TEXT NOT NULL` | Row creation timestamp |
-| `updated_at` | `TEXT NOT NULL` | Last settings update timestamp |
+| `command_prefix` | `TEXT NOT NULL` | Per-server prefix; defaults to `?` |
+| `additional_prefixes_enabled` | `INTEGER NOT NULL` | Enables the additional-prefix list |
+| `additional_prefixes` | `TEXT NOT NULL` | JSON array of extra prefixes |
+| `created_at`, `updated_at` | `TEXT NOT NULL` | Row creation and last update timestamps |
 
-### `moderation_actions`
+### `no_prefix_grants`
 
 | Column | Type | Purpose |
 | --- | --- | --- |
-| `id` | `INTEGER PRIMARY KEY` | Internal action identifier |
-| `guild_id` | `TEXT NOT NULL` | Owning server; references `guild_settings` |
-| `moderator_id` | `TEXT NOT NULL` | Actor snowflake |
-| `target_id` | `TEXT NOT NULL` | Target snowflake |
-| `action` | `TEXT NOT NULL` | Action type |
-| `reason` | `TEXT` | Optional reason |
-| `created_at` | `TEXT NOT NULL` | Action timestamp |
+| `guild_id` | `TEXT NOT NULL` | Server scope; cascades with server settings |
+| `user_id` | `TEXT NOT NULL` | User allowed to invoke registered commands without the prefix |
+| `granted_by` | `TEXT NOT NULL` | Granting moderator snowflake |
+| `created_at` | `TEXT NOT NULL` | Grant timestamp |
 
-Additional feature schemas, retention periods, privacy requirements, and indexes must be decided after the missing requirements are available. Add forward-only schema migrations before evolving existing deployments; avoid destructive schema changes without a reviewed migration.
+The `(guild_id, user_id)` pair is the primary key. These grants do not grant any command permission.
+
+### `permission_grants`
+
+Stores per-guild or global user/role grants with `permission`, `effect` (`allow`/`deny`), `granted_by`, optional `expires_at`, and `created_at`. Global grants are only accepted for user targets from the actual Bot Owner. The owner itself is not represented as a grant and cannot be changed through the permission service.
+
+### `audit_log`
+
+Stores `guild_id`, `actor_id`, action name, optional `target_id`, JSON `details`, and timestamp. Prefix changes and no-prefix changes are audited; permission service changes are audited as grants/revocations.
+
+### `moderation_actions`
+
+Reserved persistent action record with server, moderator, target, action, optional reason, and timestamp. No moderation commands currently write to this table.
+
+## Operational notes
+
+- Database writes use prepared statements and transactions for related state/audit changes.
+- Keep authorization decisions out of the help renderer: command dispatch performs the same permission policy independently.
+- Add explicit versioned migrations before further schema changes. The current schema code includes only additive compatibility for the two new prefix columns.
+- Define retention and privacy policies for audit and moderation records before deploying those feature sets.

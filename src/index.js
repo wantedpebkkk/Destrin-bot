@@ -1,5 +1,5 @@
 import { Client, Events, GatewayIntentBits } from "discord.js";
-import { createMessageHandler } from "./commands.js";
+import { createCommandRegistry, createMessageHandler } from "./commands.js";
 import { loadConfig } from "./config.js";
 import { openDatabase } from "./database.js";
 
@@ -9,15 +9,33 @@ const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.GuildMembers,
     GatewayIntentBits.MessageContent,
   ],
 });
 
-client.once(Events.ClientReady, (readyClient) => {
+const registry = createCommandRegistry(client, { supportUrl: config.supportUrl });
+const owner = { id: null };
+const handleMessage = createMessageHandler({
+  registry,
+  database,
+  defaultPrefix: config.prefix,
+  ownerId: () => owner.id,
+  client,
+  supportUrl: config.supportUrl,
+});
+
+client.once(Events.ClientReady, async (readyClient) => {
+  await readyClient.application.fetch().catch((error) => {
+    console.error("Could not retrieve Discord application ownership:", error);
+  });
+  owner.id =
+    readyClient.application.owner?.id ??
+    readyClient.application.team?.ownerId ??
+    null;
   console.info(`Logged in as ${readyClient.user.tag}`);
 });
 
-const handleMessage = createMessageHandler({ prefix: config.prefix });
 client.on(Events.MessageCreate, (message) => {
   handleMessage(message).catch((error) => {
     console.error("Command execution failed:", error);

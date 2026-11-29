@@ -7,6 +7,7 @@ test("loads required token and defaults", () => {
     token: "token",
     prefix: "?",
     databasePath: "data/destrin.sqlite",
+    supportUrl: undefined,
   });
 });
 
@@ -14,13 +15,13 @@ test("rejects a missing token", () => {
   assert.throws(() => loadConfig({}), /DISCORD_TOKEN must be set/);
 });
 
-test("rejects invalid prefixes", () => {
-  assert.throws(
-    () => loadConfig({ DISCORD_TOKEN: "token", COMMAND_PREFIX: "bad prefix" }),
-    /COMMAND_PREFIX/,
+test("accepts only HTTPS support links", () => {
+  assert.equal(
+    loadConfig({ DISCORD_TOKEN: "token", SUPPORT_URL: "https://example.com/help" }).supportUrl,
+    "https://example.com/help",
   );
   assert.throws(
-    () => loadConfig({ DISCORD_TOKEN: "token", COMMAND_PREFIX: "" }),
-    /COMMAND_PREFIX/,
+    () => loadConfig({ DISCORD_TOKEN: "token", SUPPORT_URL: "http://example.com" }),
+    /SUPPORT_URL/,
   );
 });

@@ -1,23 +1,35 @@
 # Destrin
 
-Destrin is planned as a Discord moderation, security, and ticket bot. This repository is an initial foundation, not a feature-complete bot: the referenced `DESTRIN_MASTER_PROMPT.md` and `docs/` requirements were not present when this scaffold was created. See [`docs/ROADMAP.md`](docs/ROADMAP.md) for what remains before feature work can be considered complete.
+Destrin is a Discord bot foundation for server management, moderation, security, tickets, community features, and utilities. The current implementation covers prefix and no-prefix management, a permission-aware command registry/help menu, and general information commands. It is **not yet a complete moderation, security, or ticket bot**.
 
 ## Requirements
 
 - Node.js 22 or newer
 - A Discord application and bot token
-- Message Content Intent enabled for the application and bot
+- The **Message Content** and **Server Members** privileged intents enabled in the Discord Developer Portal
+- Bot permissions to read messages and send messages/embeds in the channels where it is used
 
 ## Setup
 
 1. Install dependencies with `npm install`.
 2. Set `DISCORD_TOKEN` in the process environment. Never commit the token.
-3. Optionally set `COMMAND_PREFIX` (defaults to `?`) and `DATABASE_PATH` (defaults to `data/destrin.sqlite`).
+3. Optionally set `DATABASE_PATH` (defaults to `data/destrin.sqlite`) and `SUPPORT_URL` (must use HTTPS).
 4. Run `npm start`.
 
-Run the foundation tests with `npm test`.
+The default prefix is `?`. Each server can change its own prefix in Discord. Run `npm test` for the automated tests.
 
-Only `?help` and `?ping` are currently registered. Help output is generated from registered commands; moderation, security, ticketing, and community features are not implemented yet.
+## Implemented command surface
+
+- **General:** `help`, `ping`, `uptime`, `invite`, `support`
+- **Information:** `botinfo`, `userinfo`, `serverinfo`, `avatar`, `banner`, `servericon`, `serverbanner`, `roleinfo`, `channelinfo`, `emojiinfo`, `membercount`, `permissions`
+- **Utilities:** `calculate`
+- **Server management:** `prefix`, `noprefix`
+
+`help` is the only help entry point. It privately sends a personalized menu and refreshes the caller's permissions on each component interaction. `translate` is registered but deliberately unavailable until a privacy-reviewed provider is selected; Destrin does not send user text to an unconfigured third-party service. The help menu hides it from regular users.
+
+Prefix changes, no-prefix access, role/user permission grants, and audit events are stored in SQLite. No-prefix access only removes the prefix requirement; all command authorization and cooldown checks still apply. Permission grant/revoke primitives are implemented, but a Discord-facing permissions delegation workflow is still needed.
+
+Moderation actions, AutoMod/security controls, ticket management, logging destinations, and community features remain unimplemented and are not advertised as available commands. Configuration is managed in Discord where commands exist; no web dashboard is included.
 
 ## Project documents
 

@@ -4,14 +4,22 @@ export function loadConfig(env = process.env) {
     throw new Error("DISCORD_TOKEN must be set");
   }
 
-  const prefix = env.COMMAND_PREFIX ?? "?";
-  if (!prefix || prefix.length > 5 || /\s/.test(prefix)) {
-    throw new Error("COMMAND_PREFIX must be 1-5 non-whitespace characters");
+  let supportUrl;
+  if (env.SUPPORT_URL) {
+    try {
+      supportUrl = new URL(env.SUPPORT_URL);
+    } catch {
+      throw new Error("SUPPORT_URL must be a valid HTTPS URL");
+    }
+    if (supportUrl.protocol !== "https:") {
+      throw new Error("SUPPORT_URL must be a valid HTTPS URL");
+    }
   }
 
   return {
     token,
-    prefix,
+    prefix: "?",
     databasePath: env.DATABASE_PATH || "data/destrin.sqlite",
+    supportUrl: supportUrl?.toString(),
   };
 }

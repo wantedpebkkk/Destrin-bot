@@ -1,12 +1,23 @@
 # Implementation roadmap
 
-> **Blocked on specification:** The request names `DESTRIN_MASTER_PROMPT.md` and documents under `docs/`, but neither was present in the repository. The following stages are provisional and intentionally do not claim those unknown requirements are complete.
+## Current foundation
 
-1. **Foundation (started):** Establish runtime, configuration, command registry, a persistence boundary, architecture documents, and tests for the initial behavior.
-2. **Requirements reconciliation:** Add the master prompt and all referenced documents; convert every requirement into traceable acceptance criteria and revise architecture/schema.
-3. **Core platform:** Implement configuration/migrations, guild-scoped settings, permissions, audit events, command aliases, and dynamic help against the approved requirements.
-4. **Moderation and security:** Implement each specified moderation, AutoMod, and security control with permission checks, safe failure modes, and tests.
-5. **Operations and community:** Implement logging, ticketing, and community features specified by the source documents, with access control and persistence.
-6. **Verification and release:** Test commands and end-to-end flows using a test guild, document deployment and required Discord intents/permissions, and verify no unimplemented command is advertised.
+- [x] Single canonical command registry, aliases, metadata, permission checks, and shared cooldowns.
+- [x] Per-server `?`-default prefix with persistent set/reset/add/remove and audit logging.
+- [x] Per-server no-prefix grants with list/check/remove/reset; no-prefix does not bypass permission checks.
+- [x] Persistent role/user permission grant primitives with deny overrides, scope, expiration, and auditing.
+- [x] Private personalized help with dynamic categories, buttons, pagination, and interaction-time authorization rechecks.
+- [x] General/information commands and safe arithmetic calculator.
+- [ ] Select and implement a privacy-reviewed translation provider; do not send text to a third party by default.
 
-Do not mark a stage complete until its acceptance criteria, tests, and documentation are reviewed. Keep bot tokens and other secrets out of source, logs, and test fixtures.
+## Remaining work
+
+1. Add Discord-native permission delegation and authority management workflows. Ensure Extra Owner, Bot Admin, server admin, moderator, trusted user, and regular-member rights remain distinct and protected.
+2. Implement all requested moderation commands and alias families, with hierarchy checks, persistent case records, and audit events.
+3. Implement AutoMod, anti-raid/security configuration, and incident logging with safe defaults and independent per-server settings.
+4. Implement Discord-native tickets using channel/category configuration, buttons, user/role selectors, modals, access controls, and closure transcripts.
+5. Add configurable logging and the requested community/utility features.
+6. Add complete tests for permission delegation and expiry, Discord interactions, role hierarchy, concurrent events, and end-to-end flows in a test guild.
+7. Define deployment, retention, recovery, and privacy procedures; verify each feature against the complete master prompt before marking it complete.
+
+No moderation, security, or ticket feature should be advertised before its implementation and tests are complete. All configuration workflows should remain inside Discord; no dashboard is planned.

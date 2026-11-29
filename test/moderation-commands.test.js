@@ -21,7 +21,7 @@ function role(position) {
 function setup({ targetPosition = 3, dmFails = true, kickFails = false, banFetchFailures = 0 } = {}) {
   const database = openDatabase(":memory:");
   database.prepare("INSERT INTO guild_settings (guild_id) VALUES (?)").run(guildId);
-  for (const permission of ["moderation:kick", "moderation:ban", "moderation:timeout", "moderation:purge"]) {
+  for (const permission of ["moderation:kick", "moderation:ban", "moderation:timeout", "moderation:purge", "moderation:cases"]) {
     database
       .prepare("INSERT INTO permission_grants (guild_id, target_type, target_id, permission, granted_by) VALUES (?, 'user', ?, ?, ?)")
       .run(guildId, actorId, permission, ownerId);
@@ -197,6 +197,21 @@ test("member reports can be submitted publicly while report review remains permi
   const view = message("?report view 1", targetId);
   await handle(view);
   assert.match(view.replies[0], /not authorized/i);
+  database.close();
+});
+
+test("case revocation cannot bypass the permission required for the punishment", async () => {
+  const { database, handle, actions, message } = setup();
+  database.prepare("DELETE FROM permission_grants WHERE target_id = ? AND permission = 'moderation:ban'").run(actorId);
+  database.prepare("INSERT INTO moderation_cases (guild_id, target_id, moderator_id, action, reason) VALUES (?, ?, ?, 'ban', 'test ban')")
+    .run(guildId, targetId, ownerId);
+
+  const revoke = message("?case revoke 1");
+  await handle(revoke);
+
+  assert.equal(actions.filter(([name]) => name === "unban").length, 0);
+  assert.match(revoke.replies[0].embeds[0].data.description, /moderation:ban/);
+  assert.equal(database.prepare("SELECT status FROM moderation_cases WHERE case_id = 1").get().status, "active");
   database.close();
 });
 

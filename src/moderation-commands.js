@@ -691,6 +691,18 @@ function caseCommands() {
     }
     if (sub === "revoke") {
       await recheck(definition, message, context, args);
+      const revokePermission =
+        row.action === "ban" || row.action === "tempban"
+          ? "moderation:ban"
+          : ["timeout", "mute", "tempmute"].includes(row.action)
+            ? "moderation:timeout"
+            : null;
+      if (
+        revokePermission &&
+        !(await hasPermission(revokePermission, actorContext(message, context)))
+      ) {
+        throw new Error(`You also need ${revokePermission} to revoke this case.`);
+      }
       if (row.action === "ban" || row.action === "tempban") {
         await message.guild.members.unban(row.target_id, `Revoked by case #${caseId}`);
       } else if (row.action === "timeout" || row.action === "mute" || row.action === "tempmute") {

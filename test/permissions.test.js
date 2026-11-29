@@ -134,7 +134,10 @@ test("limits delegation to the grantor's active access and current server", asyn
     )
     .run("guild-1", "user", "100000000000000012", "moderation:warn", "owner-1", grantExpiresAt);
   const actorContext = {
-    message: message({ id: "100000000000000012" }),
+    message: message({
+      id: "100000000000000012",
+      roleIds: ["100000000000000014"],
+    }),
     ownerId: "owner-1",
     database,
   };
@@ -150,6 +153,18 @@ test("limits delegation to the grantor's active access and current server", asyn
       expiresAt: new Date(Date.now() + 120_000).toISOString(),
     }),
     /outlast your own access/,
+  );
+  await assert.rejects(
+    setPermissionGrant({
+      database,
+      actorContext,
+      guildId: "guild-1",
+      targetType: "role",
+      targetId: "100000000000000014",
+      permission: "moderation:warn",
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+    }),
+    /role you hold/,
   );
   await assert.rejects(
     setPermissionGrant({

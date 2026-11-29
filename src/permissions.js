@@ -175,6 +175,13 @@ export async function setPermissionGrant({
   if (!isOwner && (targetType === "user" && targetId === author.id)) {
     throw new Error("You cannot grant permissions to yourself.");
   }
+  if (
+    !isOwner &&
+    targetType === "role" &&
+    roleIds(actorContext.message.member).includes(targetId)
+  ) {
+    throw new Error("You cannot grant permissions to a role you hold.");
+  }
   if (targetType === "user" && targetId === actorContext.ownerId) {
     throw new Error("The actual Bot Owner's authority is protected.");
   }

@@ -239,9 +239,11 @@ export async function setPermissionGrant({
       ? "authority:manage_moderator_permissions"
       : mayManageServerPermissions
         ? "server:manage"
-        : permission.startsWith("authority:")
-          ? `authority:manage_${permission.slice("authority:".length)}`
-          : permission;
+        : permission.startsWith("authority:manage_")
+          ? permission
+          : permission.startsWith("authority:")
+            ? `authority:manage_${permission.slice("authority:".length)}`
+            : permission;
     const sourceExpiry = delegationExpiry(sourcePermission, actorContext);
     const requestedExpiry = expiresAt === null ? null : Date.parse(expiresAt);
     if (

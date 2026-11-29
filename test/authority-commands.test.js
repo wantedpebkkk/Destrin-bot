@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCommandRegistry, createMessageHandler } from "../src/commands.js";
 import { openDatabase } from "../src/database.js";
-import { hasPermission } from "../src/permissions.js";
+import { hasPermission, setPermissionGrant } from "../src/permissions.js";
 
 const ids = {
   owner: "100000000000000001",
@@ -379,6 +379,49 @@ test("explicit moderator-permission managers can configure only server-scoped gr
   });
   await handle(serverAdminGrant);
   assert.match(serverAdminGrant.replies[0].embeds[0].data.title, /updated/i);
+  database.close();
+});
+
+test("delegated authority-manager grants cannot outlive the grantor's access", async () => {
+  const { database } = setup();
+  const expiresAt = "2099-12-31T23:59:59.000Z";
+  database
+    .prepare(
+      "INSERT INTO permission_grants (guild_id, target_type, target_id, permission, granted_by, expires_at) VALUES (NULL, 'user', ?, ?, ?, ?)",
+    )
+    .run(
+      ids.extraOwner,
+      "authority:manage_moderator_permissions",
+      ids.owner,
+      expiresAt,
+    );
+  const actorContext = {
+    message: {
+      author: { id: ids.extraOwner },
+      guild: { id: "guild-1", ownerId: "100000000000000010" },
+      member: { roles: { cache: new Map() } },
+    },
+    ownerId: ids.owner,
+    database,
+  };
+
+  await assert.rejects(
+    setPermissionGrant({
+      database,
+      actorContext,
+      guildId: null,
+      targetType: "user",
+      targetId: ids.target,
+      permission: "authority:manage_moderator_permissions",
+    }),
+    /cannot outlast your own access/i,
+  );
+  assert.equal(
+    database
+      .prepare("SELECT COUNT(*) AS count FROM permission_grants WHERE target_id = ? AND permission = ?")
+      .get(ids.target, "authority:manage_moderator_permissions").count,
+    0,
+  );
   database.close();
 });
 

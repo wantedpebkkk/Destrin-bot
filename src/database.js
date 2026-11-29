@@ -152,6 +152,9 @@ export function openDatabase(path) {
   if (!temporaryModerationColumns.has("retry_after")) {
     database.exec("ALTER TABLE temporary_moderation ADD COLUMN retry_after TEXT");
   }
+  database.exec(`UPDATE temporary_moderation
+    SET status = 'pending', retry_after = NULL
+    WHERE status = 'failed' AND attempt_count = 0`);
 
   return database;
 }

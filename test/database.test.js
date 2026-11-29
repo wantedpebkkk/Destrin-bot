@@ -95,7 +95,7 @@ test("adds retry metadata to existing temporary moderation schedules", () => {
       target_id TEXT NOT NULL,
       action TEXT NOT NULL,
       expires_at TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
+      status TEXT NOT NULL DEFAULT 'failed',
       last_error TEXT
     );
     INSERT INTO guild_settings VALUES ('guild-1');
@@ -110,7 +110,10 @@ test("adds retry metadata to existing temporary moderation schedules", () => {
     const columns = new Set(database.pragma("table_info(temporary_moderation)").map(({ name }) => name));
     assert.ok(columns.has("attempt_count"));
     assert.ok(columns.has("retry_after"));
-    assert.equal(database.prepare("SELECT case_id FROM temporary_moderation").get().case_id, 1);
+    const restored = database.prepare("SELECT case_id, status, retry_after FROM temporary_moderation").get();
+    assert.equal(restored.case_id, 1);
+    assert.equal(restored.status, "pending");
+    assert.equal(restored.retry_after, null);
     database.close();
   } finally {
     rmSync(directory, { recursive: true, force: true });

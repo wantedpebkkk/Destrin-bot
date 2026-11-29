@@ -391,13 +391,23 @@ test("invalid temp durations and over-limit mass actions stop before Discord cal
   database.close();
 });
 
-test("case editing is scoped, audited, and requires case-management permission", async () => {
-  const { database, handle, message } = setup();
+test("case editing and reason updates are scoped, audited, and permission-gated", async () => {
+  const { database, handle, message, advanceCooldown } = setup();
   database.prepare("INSERT INTO moderation_cases (guild_id, target_id, moderator_id, action, reason) VALUES (?, ?, ?, 'warn', 'old')")
     .run(guildId, targetId, ownerId);
   const edit = message("?case edit 1 replacement reason");
   await handle(edit);
   assert.equal(database.prepare("SELECT reason FROM moderation_cases WHERE case_id = 1").get().reason, "replacement reason");
   assert.equal(database.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'moderation_case_edited'").get().count, 1);
+  advanceCooldown();
+  const reason = message("?reason 1 corrected reason");
+  await handle(reason);
+  assert.equal(database.prepare("SELECT reason FROM moderation_cases WHERE case_id = 1").get().reason, "corrected reason");
+  assert.equal(database.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'moderation_case_reason_updated'").get().count, 1);
+  advanceCooldown();
+  const unauthorized = message("?case edit 1 unauthorized replacement", targetId);
+  await handle(unauthorized);
+  assert.match(unauthorized.replies[0], /not authorized/i);
+  assert.equal(database.prepare("SELECT reason FROM moderation_cases WHERE case_id = 1").get().reason, "corrected reason");
   database.close();
 });

@@ -55,7 +55,7 @@ export async function hasPermission(permission, context) {
   if (author.id === ownerId) {
     return true;
   }
-  if (permission.startsWith("global:") || !guild) {
+  if (!guild) {
     return false;
   }
   if (
@@ -66,6 +66,18 @@ export async function hasPermission(permission, context) {
   }
   if (!database) {
     return false;
+  }
+  if (permission.startsWith("global:")) {
+    const grant = database
+      .prepare(
+        `SELECT effect
+         FROM permission_grants
+         WHERE guild_id IS NULL AND target_type = 'user' AND target_id = ?
+           AND permission = ?
+           AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)`,
+      )
+      .get(author.id, permission);
+    return grant?.effect === "allow";
   }
 
   const targets = [
@@ -93,6 +105,14 @@ export async function hasPermission(permission, context) {
       userGrants.find((grant) => grant.guild_id === guild.id) ??
       userGrants.find((grant) => grant.guild_id === null);
     return userGrant?.effect === "allow";
+  }
+  if (permission === "server:manage") {
+    const assignedAdmin = grants.some(
+      (grant) => grant.permission === "server:manage" && grant.effect === "allow",
+    );
+    if (assignedAdmin) {
+      return true;
+    }
   }
   return grants.some((grant) => grant.effect === "allow") &&
     !grants.some((grant) => grant.effect === "deny");
@@ -145,12 +165,6 @@ export async function setPermissionGrant({
 }) {
   const { author } = actorContext.message;
   const isOwner = author.id === actorContext.ownerId;
-  if (
-    !isOwner &&
-    (guildId === null || guildId !== actorContext.message.guild?.id)
-  ) {
-    throw new Error("You may only manage permissions in your current server.");
-  }
   if (!["user", "role"].includes(targetType) || !/^\d{15,20}$/.test(targetId)) {
     throw new Error("Permission targets must be a user or role snowflake.");
   }
@@ -160,16 +174,26 @@ export async function setPermissionGrant({
   if (!["allow", "deny"].includes(effect)) {
     throw new Error("Permission effect must be allow or deny.");
   }
-  if (guildId === null && (!isOwner || targetType !== "user")) {
-    throw new Error("Only the actual Bot Owner can manage global user grants.");
-  }
-  if (permission.startsWith("authority:") && !isOwner) {
-    const level = permission.slice("authority:".length);
-    if (
-      level.startsWith("manage_") ||
-      !(await hasPermission(`authority:manage_${level}`, actorContext))
-    ) {
-      throw new Error("You are not authorized to delegate this authority level.");
+  if (!isOwner) {
+    if (guildId === null) {
+      if (targetType !== "user" || !actorContext.message.guild) {
+        throw new Error("Global assignments are limited to users and require a verified server context.");
+      }
+      const authorityManager =
+        permission === "authority:extra_owner"
+          ? "authority:manage_extra_owner"
+          : permission === "authority:bot_admin"
+            ? "authority:manage_bot_admin"
+            : null;
+      if (
+        authorityManager
+          ? !(await hasPermission(authorityManager, actorContext))
+          : !(await hasPermission(permission, actorContext))
+      ) {
+        throw new Error("You may only delegate global permissions explicitly granted to you.");
+      }
+    } else if (guildId !== actorContext.message.guild?.id) {
+      throw new Error("You may only manage permissions in your current server.");
     }
   }
   if (!isOwner && (targetType === "user" && targetId === author.id)) {
@@ -185,17 +209,39 @@ export async function setPermissionGrant({
   if (targetType === "user" && targetId === actorContext.ownerId) {
     throw new Error("The actual Bot Owner's authority is protected.");
   }
-  if (
-    !isOwner &&
-    !permission.startsWith("authority:") &&
-    !(await hasPermission(permission, actorContext))
-  ) {
-    throw new Error("You may only delegate permissions you already have.");
+  const mayManageServerPermissions =
+    guildId !== null &&
+    actorContext.message.guild?.id === guildId &&
+    (await hasPermission("server:manage", actorContext)) &&
+    (permission === "server:manage" ||
+      permission === "authority:trusted_user" ||
+      permission.startsWith("moderation:"));
+  const mayManageModerationPermissions =
+    guildId !== null &&
+    actorContext.message.guild?.id === guildId &&
+    (await hasPermission("authority:manage_moderator_permissions", actorContext)) &&
+    (permission === "server:manage" ||
+      permission === "authority:trusted_user" ||
+      permission.startsWith("moderation:"));
+  if (!isOwner && !mayManageServerPermissions && !mayManageModerationPermissions) {
+    const requiredDelegationPermission =
+      permission === "authority:extra_owner"
+        ? "authority:manage_extra_owner"
+        : permission === "authority:bot_admin"
+          ? "authority:manage_bot_admin"
+          : permission;
+    if (!(await hasPermission(requiredDelegationPermission, actorContext))) {
+      throw new Error("You may only delegate permissions you already have.");
+    }
   }
   if (!isOwner) {
-    const sourcePermission = permission.startsWith("authority:")
-      ? `authority:manage_${permission.slice("authority:".length)}`
-      : permission;
+    const sourcePermission = mayManageModerationPermissions
+      ? "authority:manage_moderator_permissions"
+      : mayManageServerPermissions
+        ? "server:manage"
+        : permission.startsWith("authority:")
+          ? `authority:manage_${permission.slice("authority:".length)}`
+          : permission;
     const sourceExpiry = delegationExpiry(sourcePermission, actorContext);
     const requestedExpiry = expiresAt === null ? null : Date.parse(expiresAt);
     if (
@@ -254,12 +300,6 @@ export async function revokePermissionGrant({
 }) {
   const { author } = actorContext.message;
   const isOwner = author.id === actorContext.ownerId;
-  if (
-    !isOwner &&
-    (guildId === null || guildId !== actorContext.message.guild?.id)
-  ) {
-    throw new Error("You may only manage permissions in your current server.");
-  }
   if (!["user", "role"].includes(targetType) || !/^\d{15,20}$/.test(targetId)) {
     throw new Error("Permission targets must be a user or role snowflake.");
   }
@@ -272,26 +312,56 @@ export async function revokePermissionGrant({
   if (targetType === "user" && targetId === actorContext.ownerId) {
     throw new Error("The actual Bot Owner's authority is protected.");
   }
-  if (!isOwner && permission.startsWith("authority:")) {
-    const level = permission.slice("authority:".length);
-    if (
-      level.startsWith("manage_") ||
-      !(await hasPermission(`authority:manage_${level}`, actorContext))
-    ) {
-      throw new Error("You are not authorized to manage this authority level.");
-    }
-  }
-  if (!isOwner && !(await hasPermission(permission, actorContext))) {
-    throw new Error("You may only revoke permissions you already have.");
-  }
   const row = database
     .prepare(
-      `SELECT id FROM permission_grants
+      `SELECT id, granted_by FROM permission_grants
        WHERE guild_id IS ? AND target_type = ? AND target_id = ? AND permission = ?`,
     )
     .get(guildId, targetType, targetId, permission);
   if (!row) {
     return false;
+  }
+  const isGrantor = row.granted_by === author.id;
+  if (!isOwner) {
+    if (guildId === null) {
+      if (targetType !== "user" || !actorContext.message.guild) {
+        throw new Error("Global assignments are limited to users and require a verified server context.");
+      }
+    } else if (guildId !== actorContext.message.guild?.id) {
+      throw new Error("You may only manage permissions in your current server.");
+    }
+  }
+  const mayManageServerPermission =
+    !isOwner &&
+    guildId !== null &&
+    guildId === actorContext.message.guild?.id &&
+    (await hasPermission("server:manage", actorContext)) &&
+    (permission === "server:manage" ||
+      permission === "authority:trusted_user" ||
+      permission.startsWith("moderation:"));
+  const mayManageModeratorPermission =
+    !isOwner &&
+    guildId !== null &&
+    guildId === actorContext.message.guild?.id &&
+    (await hasPermission("authority:manage_moderator_permissions", actorContext)) &&
+    (permission === "server:manage" ||
+      permission === "authority:trusted_user" ||
+      permission.startsWith("moderation:"));
+  if (
+    !isOwner &&
+    !mayManageServerPermission &&
+    !mayManageModeratorPermission &&
+    !isGrantor &&
+    !(await hasPermission(
+      permission === "authority:extra_owner"
+        ? "authority:manage_extra_owner"
+        : permission === "authority:bot_admin"
+          ? "authority:manage_bot_admin"
+          : permission,
+      actorContext,
+    ))
+  ) {
+    throw new Error("You may only revoke permissions you already have.");
   }
   database.transaction(() => {
     database.prepare("DELETE FROM permission_grants WHERE id = ?").run(row.id);

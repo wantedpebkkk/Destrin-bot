@@ -1,4 +1,5 @@
 import { createGeneralCommands } from "./general-commands.js";
+import { createAuthorityCommands } from "./authority-commands.js";
 import { isCommandAuthorized } from "./permissions.js";
 import { createPrefixCommands } from "./prefix-commands.js";
 import { createRegistry } from "./registry.js";
@@ -7,6 +8,7 @@ export function createCommandRegistry(client, options = {}) {
   return createRegistry([
     ...createGeneralCommands(client, options),
     ...createPrefixCommands(),
+    ...createAuthorityCommands(),
   ]);
 }
 

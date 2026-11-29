@@ -27,11 +27,11 @@ The `(guild_id, user_id)` pair is the primary key. These grants do not grant any
 
 ### `permission_grants`
 
-Stores per-guild or global user/role grants with `permission`, `effect` (`allow`/`deny`), `granted_by`, optional `expires_at`, and `created_at`. Global grants are only accepted for user targets from the actual Bot Owner. The owner itself is not represented as a grant and cannot be changed through the permission service.
+Stores per-guild user/role grants and global user grants with `permission`, `effect` (`allow`/`deny`), `granted_by`, optional `expires_at`, and `created_at`. Global Extra Owner/Bot Admin labels are stored using `authority:extra_owner` and `authority:bot_admin`; management rights such as `authority:manage_extra_owner` remain separate. Global grants are limited to user targets and owner-protected. The actual Bot Owner is not represented as a grant and cannot be changed through the permission service.
 
 ### `audit_log`
 
-Stores `guild_id`, `actor_id`, action name, optional `target_id`, JSON `details`, and timestamp. Prefix changes and no-prefix changes are audited; permission service changes are audited as grants/revocations.
+Stores `guild_id`, `actor_id`, action name, optional `target_id`, JSON `details`, and timestamp. Prefix/no-prefix changes, trusted-user assignments, and permission/authority changes are audited as grants or revocations.
 
 ### `moderation_actions`
 

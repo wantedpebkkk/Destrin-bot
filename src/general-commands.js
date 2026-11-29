@@ -19,7 +19,13 @@ function mentionId(value) {
 async function fetchUser(message, context, args) {
   const mentioned = message.mentions?.users?.first();
   const id = mentioned?.id ?? mentionId(args[0]);
-  return id ? context.client.users.fetch(id) : message.author;
+  return id
+    ? context.client.users.fetch(id, { force: true }).catch(() => null)
+    : message.author;
+}
+
+async function replyUserNotFound(message) {
+  await message.reply({ embeds: [embed("User not found", "I couldn't find that Discord user.")] });
 }
 
 function timestamp(date) {
@@ -108,6 +114,10 @@ export function createGeneralCommands(client, options = {}) {
       "Show public account and server-member details.",
       async (message, context, args) => {
         const user = await fetchUser(message, context, args);
+        if (!user) {
+          await replyUserNotFound(message);
+          return;
+        }
         const member = message.guild ? await message.guild.members.fetch(user.id).catch(() => null) : null;
         const accountFields = [
           { name: "User ID", value: user.id, inline: true },
@@ -167,6 +177,10 @@ export function createGeneralCommands(client, options = {}) {
       "Show a user's avatar.",
       async (message, context, args) => {
         const user = await fetchUser(message, context, args);
+        if (!user) {
+          await replyUserNotFound(message);
+          return;
+        }
         const url = user.displayAvatarURL({ size: 1024 });
         await message.reply({
           embeds: [new EmbedBuilder().setColor(colors.info).setTitle(`${user.tag}'s avatar`).setImage(url)],
@@ -180,7 +194,11 @@ export function createGeneralCommands(client, options = {}) {
       "Show a user's profile banner when available.",
       async (message, context, args) => {
         const selected = await fetchUser(message, context, args);
-        const user = await context.client.users.fetch(selected.id, { force: true });
+        if (!selected) {
+          await replyUserNotFound(message);
+          return;
+        }
+        const user = selected;
         const url = user.bannerURL({ size: 1024 });
         await message.reply({
           embeds: [
@@ -322,6 +340,10 @@ export function createGeneralCommands(client, options = {}) {
       "Show a member's effective Discord server permissions.",
       async (message, context, args) => {
         const user = await fetchUser(message, context, args);
+        if (!user) {
+          await replyUserNotFound(message);
+          return;
+        }
         const member = await message.guild.members.fetch(user.id).catch(() => null);
         if (!member) {
           await message.reply({ embeds: [embed("Member not found", "That user is not a member of this server.")] });

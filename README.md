@@ -1,6 +1,6 @@
 # Destrin
 
-Destrin is a Discord bot for server management, moderation, security, tickets, community features, and utilities. The current implementation includes prefix and no-prefix management, a permission-aware command registry/help menu, general information commands, authority delegation, a broad Discord moderation command set, and opt-in per-server AutoMod.
+Destrin is a Discord bot for server management, moderation, security, tickets, community features, and utilities. The current implementation includes prefix and no-prefix management, a permission-aware command registry/help menu, general information commands, authority delegation, a broad Discord moderation command set, opt-in per-server AutoMod, an initial alert-only security system, and configurable event logging.
 
 ## Requirements
 
@@ -28,6 +28,8 @@ The default prefix is `?`. Each server can change its own prefix in Discord. Run
 - **Bot administration:** `extraowner`, `admin`
 - **Moderation:** `ban`, `unban`, `kick`, `softban`, `tempban`, `hackban`, `unhackban`, `massban`, `masskick`, `warn`, `warnings`, `clearwarnings`, `timeout`, `untimeout`, `mute`, `unmute`, `tempmute`, `purge` (`p`), `purgebots` (`pb`), `slowmode`, `lock`, `unlock`, `hide`, `unhide`, `lockall`, `unlockall`, `nick`, `resetnick`, `role`, `massrole`, voice controls, case/history/statistics, reports, and moderator notes.
 - **AutoMod:** `automod enable|disable|config|whitelist|blacklist|test|status`; configurable message detection and warn/delete/timeout responses. Spam and duplicate counters persist as per-server/user/module hashes. A transactional background worker resumes only confirmed Discord rate-limit rejections, with bounded context recovery; ambiguous outcomes are marked uncertain and never replayed to avoid duplicate punishments. See [AutoMod documentation](docs/AUTOMOD.md) for limitations.
+- **Security (initial, alert-only):** `security`, `antinuke`, `antiraid`, `whitelist`, `quarantine`, `unquarantine`, `securitylogs`, `securitytest`, `lockdown`, and `unlockdown`. Configuration and security event history persist per server. Audit-log actor attribution requires one unique target/time match; uncertain actors are never assumed. Automated punitive responses and complete audit-event coverage are not implemented. See [Security documentation](docs/SECURITY.md).
+- **Logging:** `logging`, `logging setup`, `logging set`, `logging enable|disable`, `logging config`, and `logging test` configure independent message, member, moderation, role, channel, voice, server, security, and bot destinations. Message content is omitted unless explicitly enabled. See [Logging documentation](docs/LOGGING.md).
 
 `help` is the only help entry point. It privately sends a personalized menu and refreshes the caller's permissions on each component interaction. `translate` is registered but deliberately unavailable until a privacy-reviewed provider is selected; Destrin does not send user text to an unconfigured third-party service. The help menu hides it from regular users.
 
@@ -37,7 +39,7 @@ The actual Discord application owner is immutable. Only that owner can add/remov
 
 Moderation cases, audit records, reports, notes, warnings, and temporary-ban/timeout expiration jobs are persisted in SQLite. Punishment notifications omit moderator identity, and a failed DM does not reverse a successful action. Mass actions require `--confirm` and are bounded; softban also requires confirmation. Tempban durations are limited to one year and Discord timeouts to 28 days. Temporary expiration jobs are claimed once and reconcile persisted state after a restart.
 
-The moderation handlers and aliases are registered in the dynamic help system. Case records are created only after the relevant Discord API operation succeeds. The feature remains under active development: broad command-family registration and core flows are implemented, but exhaustive command-by-command live Discord verification required for declaring Phase 3 complete has not been performed. Anti-Nuke/server security, ticket management, configurable logging destinations, and community features remain unimplemented; AutoMod does not replace those systems. Live Discord staging is **NOT RUN** in this environment. Configuration is managed in Discord where commands exist; no web dashboard is included.
+The moderation handlers and aliases are registered in the dynamic help system. Case records are created only after the relevant Discord API operation succeeds. The project remains under active development: the new security and logging systems are partial and have not received live Discord verification; automated security response, full audit-log coverage, tickets, and most community features remain incomplete. The moderation command matrix has not been exhaustively verified against Discord. Live Discord staging is **NOT RUN** in this environment. Configuration is managed in Discord where commands exist; no web dashboard is included.
 
 ## Project documents
 
@@ -48,4 +50,7 @@ The moderation handlers and aliases are registered in the dynamic help system. C
 - [Implementation roadmap](docs/ROADMAP.md)
 - [Database design](docs/DATABASE_DESIGN.md)
 - [AutoMod](docs/AUTOMOD.md)
+- [Security](docs/SECURITY.md)
+- [Logging](docs/LOGGING.md)
+- [Testing and staging](docs/TESTING.md)
 - [Phase 3 moderation test matrix and staging procedure](docs/MODERATION_TEST_MATRIX.md)

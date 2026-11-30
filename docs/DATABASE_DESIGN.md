@@ -62,6 +62,15 @@ Stores private moderator notes scoped to a guild and target, with the author and
 
 AutoMod retries explicit HTTP 429 rejections up to three enforcement attempts with jittered exponential backoff; the background worker honors Discord's `retry_after` and resumes persisted due jobs after restart. Context fetches have an independent bound. Other action errors are terminal, and ambiguous interrupted requests are marked uncertain rather than confirmed failed or replayed. A confirmed AutoMod action also creates a `moderation_cases` row and compatibility `moderation_actions` row. See [AutoMod](AUTOMOD.md) for commands, behavior, privacy, recovery guarantees, and limitations.
 
+### Security and logging
+
+- `security_settings` stores the per-server enable flag, JSON module thresholds/windows, and last updater. `security_whitelist` stores unique server/user exemptions.
+- `security_events` stores unique `(guild_id, event_id)` observations, target/actor IDs, attribution certainty, outcome, and JSON context. Message content is not persisted here. The actor is populated only from a unique audit-log match; unavailable or ambiguous matches remain unknown. The actor/window index supports threshold checks.
+- `security_lockdowns` stores the original everyone-overwrite values before lockdown permissions are changed. The snapshot is written before Discord edits and retained after partial failures so `unlockdown` can attempt recovery.
+- `security_quarantines` stores the actor, prior timeout timestamp, and quarantine expiration before the Discord timeout request. If the action outcome or later audit write is uncertain, the durable row blocks duplicate quarantine attempts and supports manual `unquarantine` recovery.
+- `logging_settings` stores one category/channel/enable/content-privacy row per server. `logging_events` uses a primary key on guild/category/source to suppress duplicate delivery. A failed delivery is recorded and is not automatically retried; logging failures do not roll back Discord actions.
+- Logging event claims and security observations older than 90 days are pruned on database initialization. The database does not store raw message content for security detections; optional message logging content is sent to the configured Discord destination only.
+
 ## Operational notes
 
 - Database writes use prepared statements and transactions for related state/audit changes.

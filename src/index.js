@@ -1,4 +1,4 @@
-import { Client, Events, GatewayIntentBits } from "discord.js";
+import { AuditLogEvent, Client, Events, GatewayIntentBits } from "discord.js";
 import { createCommandRegistry, createMessageHandler } from "./commands.js";
 import { loadConfig } from "./config.js";
 import { openDatabase } from "./database.js";
@@ -13,6 +13,7 @@ import {
   handleSecurityAuditEvent,
   handleSecurityMemberJoin,
   handleSecurityMessage,
+  correlateAuditEntry,
 } from "./security.js";
 
 const config = loadConfig();
@@ -124,14 +125,41 @@ client.on(Events.GuildMemberRemove, (member) => {
       `Member **${member.user?.tag ?? member.id}** left or was removed.`,
       [{ name: "User ID", value: member.id }],
     );
-    void handleSecurityAuditEvent("GuildMemberRemove", member, client, database)
-      .then((result) => {
-        if (result.actorId) {
-          void deliverLog(member.guild.id, "moderation", `kick:${member.id}:${Math.floor(Date.now() / 5_000)}`,
-            "Member Kicked", `<@${member.id}> was kicked by <@${result.actorId}>.`);
+    const moderationLogEnabled = database.prepare(
+      "SELECT enabled FROM logging_settings WHERE guild_id = ? AND category = 'moderation'",
+    ).get(member.guild.id)?.enabled === 1;
+    const eventTimestamp = Date.now();
+    const resolveActor = moderationLogEnabled
+      ? correlateAuditEntry(member.guild, {
+        auditType: AuditLogEvent.MemberKick,
+        targetId: member.id,
+      }, member, { eventTimestamp })
+      : Promise.resolve(undefined);
+    void resolveActor
+      .then((actorId) => {
+        if (actorId) {
+          void deliverLog(member.guild.id, "moderation", `kick:${member.id}:${Math.floor(eventTimestamp / 5_000)}`,
+            "Member Kicked", `<@${member.id}> was kicked by <@${actorId}>.`);
         }
+        return handleSecurityAuditEvent("GuildMemberRemove", member, client, database, {
+          eventTimestamp,
+          ...(actorId !== undefined ? { actorId } : {}),
+        });
       })
       .catch((error) => console.error("Security member-removal detection failed:", error));
+});
+
+client.on(Events.GuildMemberUpdate, (oldMember, member) => {
+  const before = [...oldMember.roles.cache.keys()].sort().join(",");
+  const after = [...member.roles.cache.keys()].sort().join(",");
+  if (before === after) return;
+  const eventTimestamp = Date.now();
+  void deliverLog(member.guild.id, "members", `member-roles:${member.id}:${eventTimestamp}`,
+    "Member Roles Updated", `Roles for <@${member.id}> changed.`);
+  void handleSecurityAuditEvent("GuildMemberUpdate", member, client, database, {
+    previous: oldMember,
+    eventTimestamp,
+  }).catch((error) => console.error("Security member-role detection failed:", error));
 });
 
 client.on(Events.GuildBanAdd, (ban) => {
@@ -162,8 +190,34 @@ client.on(Events.ChannelDelete, (channel) => {
 });
 
 client.on(Events.ChannelUpdate, (oldChannel, channel) => {
-    if (!channel.guild) return;
-    void deliverLog(channel.guild.id, "channels", `channel-update:${channel.id}:${Math.floor(Date.now() / 5_000)}`, "Channel Updated", `<#${channel.id}> settings changed.`);
+  if (!channel.guild) return;
+  void deliverLog(channel.guild.id, "channels", `channel-update:${channel.id}:${Math.floor(Date.now() / 5_000)}`, "Channel Updated", `<#${channel.id}> settings changed.`);
+  const overwriteState = (value) => [...(value.permissionOverwrites?.cache?.values?.() ?? [])]
+    .map((overwrite) => [
+      overwrite.id,
+      overwrite.type,
+      String(overwrite.allow?.bitfield ?? overwrite.allow),
+      String(overwrite.deny?.bitfield ?? overwrite.deny),
+    ].join(":"))
+    .sort()
+    .join("|");
+  const previousOverwriteState = overwriteState(oldChannel);
+  const currentOverwriteState = overwriteState(channel);
+  if (previousOverwriteState !== currentOverwriteState) {
+    const oldIds = new Set([...(oldChannel.permissionOverwrites?.cache?.keys?.() ?? [])]);
+    const newIds = new Set([...(channel.permissionOverwrites?.cache?.keys?.() ?? [])]);
+    const created = [...newIds].some((id) => !oldIds.has(id));
+    const deleted = [...oldIds].some((id) => !newIds.has(id));
+    const eventName = created && !deleted
+      ? "ChannelOverwriteCreate"
+      : deleted && !created
+        ? "ChannelOverwriteDelete"
+        : "ChannelOverwriteUpdate";
+    void handleSecurityAuditEvent(eventName, channel, client, database, {
+      eventFingerprint: `${previousOverwriteState}->${currentOverwriteState}`,
+    })
+      .catch((error) => console.error("Security channel-permission detection failed:", error));
+  }
 });
 
 client.on(Events.GuildRoleCreate, (role) => {

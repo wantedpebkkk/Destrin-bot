@@ -10,6 +10,9 @@ import {
 import { createLoggingCommands, sendGuildLog } from "../src/logging.js";
 import { createCommandRegistry } from "../src/commands.js";
 import { PermissionFlagsBits } from "discord.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const GUILD_ID = "123456789012345";
 const OWNER_ID = "223456789012345";
@@ -101,16 +104,49 @@ test("audit correlation requires one matching entry and duplicate gateway events
   };
   state.guild.fetchAuditLogs = async () => ({ entries: new Map([["entry-1", entry]]) });
   const event = { ...target, guild: state.guild, createdTimestamp: now };
-  const first = await handleSecurityAuditEvent("ChannelDelete", event, state.client, state.database, {
-    sleep: async () => {},
-  });
-  const repeated = await handleSecurityAuditEvent("ChannelDelete", event, state.client, state.database, {
-    sleep: async () => {},
-  });
+  const outcomes = await Promise.all([
+    handleSecurityAuditEvent("ChannelDelete", event, state.client, state.database, { sleep: async () => {} }),
+    handleSecurityAuditEvent("ChannelDelete", event, state.client, state.database, { sleep: async () => {} }),
+  ]);
+  const first = outcomes.find((outcome) => outcome.status !== "duplicate");
   assert.equal(first.status, "below_threshold");
   assert.equal(first.actorId, entry.executor.id);
-  assert.equal(repeated.status, "duplicate");
+  assert.equal(outcomes.filter((outcome) => outcome.status === "duplicate").length, 1);
   assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_events").get().count, 1);
+
+  const secondTarget = "823456789012345";
+  state.guild.fetchAuditLogs = async () => ({ entries: new Map([["entry-2", {
+    id: "entry-2",
+    target: { id: secondTarget },
+    executor: { id: entry.executor.id },
+    createdTimestamp: now,
+  }]]) });
+  const thresholdResult = await handleSecurityAuditEvent(
+    "ChannelDelete",
+    { id: secondTarget, guild: state.guild },
+    state.client,
+    state.database,
+    { sleep: async () => {}, eventTimestamp: now },
+  );
+  const thirdTarget = "923456789012345";
+  state.guild.fetchAuditLogs = async () => ({ entries: new Map([["entry-3", {
+    id: "entry-3",
+    target: { id: thirdTarget },
+    executor: { id: entry.executor.id },
+    createdTimestamp: now,
+  }]]) });
+  const afterThreshold = await handleSecurityAuditEvent(
+    "ChannelDelete",
+    { id: thirdTarget, guild: state.guild },
+    state.client,
+    state.database,
+    {
+      sleep: async () => {},
+      eventTimestamp: now,
+    },
+  );
+  assert.equal(thresholdResult.status, "alerted");
+  assert.equal(afterThreshold.status, "threshold_already_alerted");
 
   const ambiguous = { ...event, id: "723456789012345" };
   state.guild.fetchAuditLogs = async () => ({ entries: new Map([["1", entry], ["2", entry]]) });
@@ -230,6 +266,16 @@ test("unauthorized logging commands cannot mutate destinations", async () => {
   assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM logging_settings").get().count, 0);
 });
 
+test("unauthorized security commands cannot change server monitoring", async () => {
+  const state = harness();
+  state.message.author.id = "023456789012345";
+  state.message.member.permissions.has = () => false;
+  await createSecurityCommands().find((command) => command.name === "security")
+    .execute(state.message, state.context, ["enable"]);
+  assert.match(state.message.replies.at(-1), /not authorized/i);
+  assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_settings").get().count, 0);
+});
+
 test("whitelisted audit actors are recorded but do not trigger alerts", async () => {
   const state = harness();
   const commands = createSecurityCommands();
@@ -259,7 +305,37 @@ test("whitelisted audit actors are recorded but do not trigger alerts", async ()
   assert.equal(result.status, "whitelisted");
 });
 
-test("quarantine is reversible and database failure attempts to restore the prior timeout", async () => {
+test("channel overwrite events retain channel context without falsely attributing actors", async () => {
+  const state = harness();
+  await createSecurityCommands().find((command) => command.name === "security")
+    .execute(state.message, state.context, ["enable"]);
+  const event = { id: "523456789012345", guild: state.guild };
+  state.guild.fetchAuditLogs = async () => {
+    throw new Error("Overwrite target cannot be correlated reliably");
+  };
+  const first = await handleSecurityAuditEvent(
+    "ChannelOverwriteUpdate", event, state.client, state.database,
+    { eventTimestamp: 1_800_000_000_000, eventFingerprint: "permissions-a" },
+  );
+  const second = await handleSecurityAuditEvent(
+    "ChannelOverwriteUpdate", event, state.client, state.database,
+    { eventTimestamp: 1_800_000_000_000, eventFingerprint: "permissions-b" },
+  );
+  const duplicate = await handleSecurityAuditEvent(
+    "ChannelOverwriteUpdate", event, state.client, state.database,
+    { eventTimestamp: 1_800_000_000_000, eventFingerprint: "permissions-b" },
+  );
+  assert.equal(first.status, "alerted");
+  assert.equal(second.status, "alerted");
+  assert.equal(duplicate.status, "duplicate");
+  const rows = state.database.prepare(
+    "SELECT target_id, actor_id, attribution FROM security_events WHERE event_type = 'anti_permission_changes'",
+  ).all();
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((row) => row.target_id === event.id && row.actor_id === null && row.attribution === "unknown"));
+});
+
+test("quarantine is reversible and database failures preserve safe recovery state", async () => {
   const state = harness();
   const targetId = "523456789012345";
   let currentUntil = Date.now() + 60_000;
@@ -297,8 +373,19 @@ test("quarantine is reversible and database failure attempts to restore the prio
   await commands.find((command) => command.name === "quarantine").execute(
     state.message, state.context, [`<@${targetId}>`],
   );
+  assert.equal(timeoutCalls.length, 0);
+
+  state.database.exec("DROP TRIGGER reject_quarantine");
+  state.database.exec(`CREATE TRIGGER reject_quarantine_audit BEFORE INSERT ON audit_log WHEN NEW.action = 'security_quarantined' BEGIN SELECT RAISE(FAIL, 'db unavailable'); END;`);
+  await commands.find((command) => command.name === "quarantine").execute(
+    state.message, state.context, [`<@${targetId}>`],
+  );
+  assert.equal(timeoutCalls.length, 1);
+  assert.ok(state.database.prepare("SELECT 1 FROM security_quarantines WHERE guild_id = ? AND user_id = ?").get(GUILD_ID, targetId));
+  await commands.find((command) => command.name === "unquarantine").execute(
+    state.message, state.context, [`<@${targetId}>`],
+  );
   assert.equal(timeoutCalls.length, 2);
-  assert.ok(timeoutCalls[0] > timeoutCalls[1]);
 });
 
 test("lockdown requires confirmation, persists recovery state, and restores channel overwrites", async () => {
@@ -307,6 +394,7 @@ test("lockdown requires confirmation, persists recovery state, and restores chan
     [PermissionFlagsBits.SendMessages, null],
     [PermissionFlagsBits.AddReactions, true],
   ]);
+  let failNextEdit = false;
   const channel = {
     isTextBased: () => true,
     permissionOverwrites: {
@@ -315,6 +403,10 @@ test("lockdown requires confirmation, persists recovery state, and restores chan
         allow: { has: (key) => prior.get(key) === true },
       }]]),
       async edit(_role, values) {
+        if (failNextEdit) {
+          failNextEdit = false;
+          throw new Error("Discord edit failed");
+        }
         for (const [key, value] of Object.entries(values)) {
           prior.set(key === "SendMessages" ? PermissionFlagsBits.SendMessages : PermissionFlagsBits.AddReactions, value);
         }
@@ -335,11 +427,46 @@ test("lockdown requires confirmation, persists recovery state, and restores chan
   assert.equal(prior.get(PermissionFlagsBits.SendMessages), null);
   assert.equal(prior.get(PermissionFlagsBits.AddReactions), true);
   assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_lockdowns").get().count, 0);
+
+  failNextEdit = true;
+  await commands.find((command) => command.name === "lockdown").execute(state.message, state.context, ["--confirm"]);
+  assert.match(state.message.replies.at(-1).embeds[0].data.description, /saved state was retained/i);
+  assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_lockdowns").get().count, 1);
+  await commands.find((command) => command.name === "unlockdown").execute(state.message, state.context, []);
+  assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_lockdowns").get().count, 0);
 });
 
 test("command registry exposes security and logging commands without alias collisions", () => {
   const registry = createCommandRegistry({});
   for (const name of ["security", "antinuke", "antiraid", "whitelist", "quarantine", "unquarantine", "securitylogs", "securitytest", "lockdown", "unlockdown", "logging"]) {
     assert.ok(registry.get(name), `registered ${name}`);
+  }
+});
+
+test("security and logging settings survive database restart and preserve integrity", () => {
+  const directory = mkdtempSync(join(tmpdir(), "destrin-security-logging-"));
+  const path = join(directory, "state.sqlite");
+  try {
+    let database = openDatabase(path);
+    database.prepare("INSERT INTO guild_settings (guild_id) VALUES (?)").run(GUILD_ID);
+    database.prepare(
+      "INSERT INTO security_settings (guild_id, enabled, config_json, updated_by) VALUES (?, 1, ?, ?)",
+    ).run(GUILD_ID, JSON.stringify({ anti_raid: { enabled: true, threshold: 4, windowSeconds: 20 } }), OWNER_ID);
+    database.prepare(
+      "INSERT INTO logging_settings (guild_id, category, channel_id, enabled, include_message_content, updated_by) VALUES (?, 'security', ?, 1, 0, ?)",
+    ).run(GUILD_ID, "123456789012346", OWNER_ID);
+    database.close();
+
+    database = openDatabase(path);
+    const config = database.prepare("SELECT enabled, config_json FROM security_settings WHERE guild_id = ?").get(GUILD_ID);
+    assert.equal(config.enabled, 1);
+    assert.equal(JSON.parse(config.config_json).anti_raid.threshold, 4);
+    const destination = database.prepare("SELECT channel_id, enabled, include_message_content FROM logging_settings WHERE guild_id = ? AND category = 'security'").get(GUILD_ID);
+    assert.equal(destination.channel_id, "123456789012346");
+    assert.equal(destination.enabled, 1);
+    assert.equal(database.pragma("integrity_check")[0].integrity_check, "ok");
+    database.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });

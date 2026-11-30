@@ -13,6 +13,8 @@ The implementation follows the supplied Destrin prompt's Midnight Indigo visual 
 - **Authority commands:** `src/authority-commands.js` exposes Extra Owner, Bot Admin, trusted-user, and moderator/server permission management through the existing registry.
 - **Moderation:** `src/moderation-commands.js` implements member punishments, message/channel/role/voice management, cases, reports, notes, and the temporary-punishment expiration worker.
 - **AutoMod:** `src/automod.js` stores per-server message policies, persistent hashed spam/duplicate counters, and unique message/rule event outcomes. Its background worker transactionally resumes only persisted, confirmed Discord rate-limit rejections; uncertain external outcomes are terminalized without replay. `src/index.js` runs startup recovery before starting the worker and stops it during shutdown.
+- **Security:** `src/security.js` stores per-server security policy and event history, correlates selected gateway events with a unique audit-log target/time match, and emits alert-only detections. `src/index.js` wires the covered Discord gateway events. Missing or ambiguous audit entries are recorded as unknown; they never identify a guessed actor or trigger automatic punishment. Manual quarantine uses a Discord timeout and persists the previous timeout; lockdown snapshots channel overwrites before applying changes so recovery remains available after partial failure.
+- **Logging:** `src/logging.js` configures independent server destinations and privacy-aware embed delivery. `src/index.js` forwards selected message, member, moderation, role, channel, voice, server, and bot events. Delivery claims are keyed by guild/category/source, and delivery failures are recorded without changing the outcome of the originating action.
 - **Authorization:** `src/permissions.js` applies immutable application-owner, Discord server-management, explicit user/role grants, denial, and expiration checks. Help visibility is derived from this policy, but execution checks it independently.
 - **Help:** `src/help.js` sends the caller a private, interactive category menu. It fetches current guild membership and recalculates allowed commands on every component interaction; the component collector expires and disables controls.
 - **Persistence:** `src/database.js` initializes SQLite with WAL and foreign-key enforcement. Use parameterized operations, guild-scoped records, and audit events for configuration changes.
@@ -34,7 +36,7 @@ The implementation follows the supplied Destrin prompt's Midnight Indigo visual 
 
 ## Current gaps
 
-`translate` remains unavailable until a privacy-reviewed provider is selected. Permission assignments can be created through the Phase 2 command workflow; management for unrelated global settings is not implemented. AutoMod has persistent hashed counters and a restart-safe worker for confirmed rate-limit rejections; ambiguous interrupted Discord requests are terminalized without replay. Anti-Nuke/server security, ticketing, configurable logging destinations, and community commands remain unavailable. Phase 3 handlers are registered and tested with mocks, but have not been exhaustively verified against a live Discord server. The command-level status and staging procedure are in the [moderation test matrix](MODERATION_TEST_MATRIX.md).
+`translate` remains unavailable until a privacy-reviewed provider is selected. Permission assignments can be created through the Phase 2 command workflow; management for unrelated global settings is not implemented. AutoMod has persistent hashed counters and a restart-safe worker for confirmed rate-limit rejections; ambiguous interrupted Discord requests are terminalized without replay. Security detection and configurable logging are initial, partial implementations: automated response policies, full webhook/permission/raid coverage, comprehensive event logging, and full command/event verification remain incomplete. Ticketing and most community commands remain unavailable. No live Discord verification has been performed. See [security](SECURITY.md), [logging](LOGGING.md), [testing](TESTING.md), and the [moderation test matrix](MODERATION_TEST_MATRIX.md).
 
 ## Source layout
 
@@ -50,6 +52,8 @@ src/
   help.js                Permission-aware private component menu
   index.js               Discord lifecycle and event wiring
   moderation-commands.js Moderation workflows, case tracking, expiry jobs
+  security.js            Alert-only server security and recovery commands
+  logging.js             Per-server logging configuration and event delivery
   permissions.js         Authorization and delegation primitives
   prefix-commands.js     Server prefix and no-prefix commands
   registry.js            Canonical command and alias mapping

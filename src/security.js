@@ -25,11 +25,15 @@ const SECURITY_MODULES = {
 const EVENT_AUDIT_MAP = {
   GuildBanAdd: { module: "anti_ban", auditType: AuditLogEvent.MemberBanAdd, target: (event) => event.user?.id },
   GuildMemberRemove: { module: "anti_kick", auditType: AuditLogEvent.MemberKick, target: (event) => event.id },
+  GuildMemberUpdate: { module: "anti_permission_changes", auditType: AuditLogEvent.MemberRoleUpdate, target: (event) => event.id },
   ChannelDelete: { module: "anti_channel_delete", auditType: AuditLogEvent.ChannelDelete, target: (event) => event.id },
   ChannelCreate: { module: "anti_channel_create", auditType: AuditLogEvent.ChannelCreate, target: (event) => event.id },
   RoleDelete: { module: "anti_role_delete", auditType: AuditLogEvent.RoleDelete, target: (event) => event.id },
   RoleCreate: { module: "anti_role_create", auditType: AuditLogEvent.RoleCreate, target: (event) => event.id },
   GuildRoleUpdate: { module: "anti_permission_changes", auditType: AuditLogEvent.RoleUpdate, target: (event) => event.id },
+  ChannelOverwriteCreate: { module: "anti_permission_changes", target: (event) => event.id },
+  ChannelOverwriteUpdate: { module: "anti_permission_changes", target: (event) => event.id },
+  ChannelOverwriteDelete: { module: "anti_permission_changes", target: (event) => event.id },
   WebhooksUpdate: { module: "anti_webhook_abuse", auditType: AuditLogEvent.WebhookCreate, target: () => null },
 };
 const SNOWFLAKE = /^\d{15,20}$/;
@@ -126,8 +130,11 @@ function persistSecurityEvent(database, {
 
 async function sendSecurityAlert(client, guildId, eventId, eventType, targetId, actorId, details) {
   const actor = actorId ? `<@${actorId}>` : "Unknown (not reliably attributable)";
-  const description = `Event: **${eventType}**\nActor: ${actor}\nTarget: ${targetId ? `<@${targetId}>` : "Unknown"}\nResponse: alert only; no automatic punishment was taken.`;
-  await sendGuildLog(client, guildId, "security", {
+  const target = targetId
+    ? details.targetType === "channel" ? `<#${targetId}>` : `<@${targetId}>`
+    : "Unknown";
+  const description = `Event: **${eventType}**\nActor: ${actor}\nTarget: ${target}\nResponse: alert only; no automatic punishment was taken.`;
+  return sendGuildLog(client, guildId, "security", {
     sourceId: `security:${eventId}`,
     title: "Destrin Security Alert",
     description,
@@ -151,7 +158,7 @@ async function logSecurityAction(client, guildId, sourceId, title, description) 
   }
 }
 
-async function correlateAuditEntry(guild, descriptor, event, {
+async function correlateAuditEntryMatch(guild, descriptor, event, {
   delayMs = 1_500,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   clock = Date.now,
@@ -171,10 +178,18 @@ async function correlateAuditEntry(guild, descriptor, event, {
         Math.abs(created - eventTime) <= 10_000;
     });
     if (matches.length !== 1) return null;
-    return matches[0].executor.id;
+    return {
+      actorId: matches[0].executor.id,
+      entryId: matches[0].id ?? null,
+    };
   } catch {
     return null;
   }
+}
+
+export async function correlateAuditEntry(guild, descriptor, event, options = {}) {
+  const match = await correlateAuditEntryMatch(guild, descriptor, event, options);
+  return match?.actorId ?? null;
 }
 
 function securityRateCount(database, guildId, moduleName, actorId, since) {
@@ -182,6 +197,29 @@ function securityRateCount(database, guildId, moduleName, actorId, since) {
     `SELECT COUNT(*) AS count FROM security_events
      WHERE guild_id = ? AND event_type = ? AND actor_id = ? AND created_at >= ?`,
   ).get(guildId, moduleName, actorId, new Date(since).toISOString().slice(0, 19).replace("T", " ")).count;
+}
+
+function claimThresholdAlert(database, {
+  guildId,
+  moduleName,
+  actorId,
+  eventTimestamp,
+  windowSeconds,
+  targetId,
+  details,
+}) {
+  const bucket = Math.floor(eventTimestamp / (windowSeconds * 1_000));
+  const eventId = `threshold:${moduleName}:${actorId ?? "unknown"}:${bucket}`;
+  return persistSecurityEvent(database, {
+    eventId,
+    guildId,
+    eventType: `${moduleName}_threshold_alert`,
+    targetId,
+    actorId,
+    attribution: actorId ? "confirmed" : "unknown",
+    outcome: "alerted",
+    details: { ...details, windowSeconds },
+  }) ? eventId : null;
 }
 
 export async function handleSecurityAuditEvent(eventName, event, client, database, options = {}) {
@@ -195,14 +233,36 @@ export async function handleSecurityAuditEvent(eventName, event, client, databas
       !gainsAdminAccess(options.previous?.permissions)) {
     map = { ...map, module: "anti_admin_permission_abuse" };
   }
+  if (eventName === "GuildMemberUpdate" && options.previous?.roles?.cache && event.roles?.cache) {
+    const previousRoleIds = new Set(options.previous.roles.cache.keys());
+    const gainedAdminRole = [...event.roles.cache.keys()].some((roleId) => {
+      if (previousRoleIds.has(roleId)) return false;
+      return gainsAdminAccess(event.guild.roles.cache.get(roleId)?.permissions);
+    });
+    if (gainedAdminRole) map = { ...map, module: "anti_admin_permission_abuse" };
+  }
   const settings = loadSecuritySettings(database, event.guild.id);
   if (!settings.enabled || !settings.modules[map.module]?.enabled) return { status: "disabled" };
   const descriptor = { ...map, targetId: map.target(event) };
-  const actorId = await correlateAuditEntry(event.guild, descriptor, event, options);
-  const eventTimeBucket = Math.floor((options.eventTimestamp ?? Date.now()) / 5_000);
-  const eventId = ["ChannelCreate", "ChannelDelete", "RoleCreate", "RoleDelete"].includes(eventName)
-    ? event.id
-    : `${eventName}:${descriptor.targetId ?? event.channelId ?? "unknown"}:${eventTimeBucket}`;
+  const eventTimestamp = options.eventTimestamp ?? Date.now();
+  const auditMatch = Object.hasOwn(options, "actorId")
+    ? { actorId: options.actorId, entryId: null }
+    : await correlateAuditEntryMatch(event.guild, descriptor, event, { ...options, eventTimestamp });
+  const actorId = auditMatch?.actorId ?? null;
+  const eventTimeBucket = Math.floor(eventTimestamp / 5_000);
+  const fingerprint = options.eventFingerprint ??
+    (eventName === "GuildRoleUpdate" && options.previous
+      ? `${options.previous.permissions?.bitfield ?? "?"}-${event.permissions?.bitfield ?? "?"}`
+      : eventName === "GuildMemberUpdate" && options.previous
+        ? `${[...options.previous.roles.cache.keys()].join(",")}-${[...event.roles.cache.keys()].join(",")}`
+        : eventName.startsWith("ChannelOverwrite")
+          ? options.eventFingerprint
+          : null);
+  const eventId = auditMatch?.entryId
+    ? `${eventName}:audit:${auditMatch.entryId}`
+    : ["ChannelCreate", "ChannelDelete", "RoleCreate", "RoleDelete"].includes(eventName)
+      ? event.id
+      : `${eventName}:${descriptor.targetId ?? event.channelId ?? event.id ?? "unknown"}:${fingerprint ?? eventTimeBucket}`;
   const unattributedMemberLeave = eventName === "GuildMemberRemove" && !actorId;
   if (!persistSecurityEvent(database, {
     eventId,
@@ -211,7 +271,10 @@ export async function handleSecurityAuditEvent(eventName, event, client, databas
     targetId: descriptor.targetId,
     actorId,
     attribution: actorId ? "confirmed" : "unknown",
-    details: { gatewayEvent: eventName },
+    details: {
+      gatewayEvent: eventName,
+      ...(eventName.startsWith("ChannelOverwrite") ? { affectedChannelId: event.id } : {}),
+    },
   })) return { status: "duplicate" };
 
   if (unattributedMemberLeave) return { status: "unattributed_observation" };
@@ -219,20 +282,40 @@ export async function handleSecurityAuditEvent(eventName, event, client, databas
     return { status: "whitelisted", actorId };
   }
   if (actorId) {
+    const threshold = settings.modules[map.module].threshold;
+    const windowSeconds = settings.modules[map.module].windowSeconds;
     const count = securityRateCount(
       database,
       event.guild.id,
       map.module,
       actorId,
-      Date.now() - settings.modules[map.module].windowSeconds * 1_000,
+      eventTimestamp - windowSeconds * 1_000,
     );
-    if (count < settings.modules[map.module].threshold) return { status: "below_threshold", actorId };
-    if (count > settings.modules[map.module].threshold) return { status: "threshold_already_alerted", actorId };
+    if (count < threshold) return { status: "below_threshold", actorId };
+    const alertId = claimThresholdAlert(database, {
+      guildId: event.guild.id,
+      moduleName: map.module,
+      actorId,
+      eventTimestamp,
+      windowSeconds,
+      targetId: descriptor.targetId,
+      details: { gatewayEvent: eventName, threshold, count },
+    });
+    if (!alertId) return { status: "threshold_already_alerted", actorId };
+    await sendSecurityAlert(client, event.guild.id, alertId, map.module, descriptor.targetId, actorId, {
+      gatewayEvent: eventName,
+      attribution: "confirmed",
+      threshold,
+      count,
+      ...(eventName.startsWith("ChannelOverwrite") ? { targetType: "channel" } : {}),
+    });
+    return { status: "alerted", actorId };
   }
   await sendSecurityAlert(client, event.guild.id, eventId, map.module, descriptor.targetId, actorId, {
     gatewayEvent: eventName,
     attribution: actorId ? "confirmed" : "unknown",
     auditLog: actorId ? "matched uniquely by target and time" : "missing, delayed, or ambiguous",
+    ...(eventName.startsWith("ChannelOverwrite") ? { targetType: "channel" } : {}),
   });
   return { status: "alerted", actorId: actorId ?? null };
 }
@@ -295,18 +378,31 @@ export async function handleSecurityMessage(message, client, database, { clock =
     })) continue;
     if (eventId === spamEventId && !spamEventInserted) continue;
     if (!isWhitelisted(database, message.guild.id, message.author.id)) {
-      const count = securityRateCount(
-        database,
-        message.guild.id,
+      const eventTimestamp = clock();
+      const moduleSettings = settings.modules[moduleName];
+      const count = moduleName === "anti_spam"
+        ? securityRateCount(
+          database,
+          message.guild.id,
+          moduleName,
+          message.author.id,
+          eventTimestamp - moduleSettings.windowSeconds * 1_000,
+        )
+        : 1;
+      if (moduleName === "anti_spam" && count < moduleSettings.threshold) continue;
+      const alertId = claimThresholdAlert(database, {
+        guildId: message.guild.id,
         moduleName,
-        message.author.id,
-        clock() - settings.modules[moduleName].windowSeconds * 1_000,
-      );
-      if (count >= settings.modules[moduleName].threshold &&
-          (moduleName !== "anti_spam" || count === settings.modules[moduleName].threshold)) {
-        await sendSecurityAlert(client, message.guild.id, eventId, moduleName, message.author.id, message.author.id, {
+        actorId: message.author.id,
+        eventTimestamp,
+        windowSeconds: moduleSettings.windowSeconds,
+        targetId: message.author.id,
+        details: { channelId: message.channel.id, count },
+      });
+      if (alertId) {
+        await sendSecurityAlert(client, message.guild.id, alertId, moduleName, message.author.id, message.author.id, {
           channelId: message.channel.id,
-          threshold: settings.modules[moduleName].threshold,
+          threshold: moduleSettings.threshold,
           response: "alert only",
         });
         alerts.push(moduleName);
@@ -371,26 +467,24 @@ async function quarantineCommand(message, context, args, release = false) {
     ? String(target.communicationDisabledUntilTimestamp)
     : null;
   const expiresAt = new Date(timestamp + 28 * 24 * 60 * 60 * 1_000).toISOString().slice(0, 19).replace("T", " ");
-  await target.timeout(28 * 24 * 60 * 60 * 1_000, "Destrin security quarantine");
-  try {
-    context.database.transaction(() => {
+  context.database.transaction(() => {
       context.database.prepare(
         `INSERT INTO security_quarantines (guild_id, user_id, quarantined_by, previous_timeout, expires_at)
          VALUES (?, ?, ?, ?, ?)`,
       ).run(message.guild.id, targetId, message.author.id, previousTimeout, expiresAt);
       context.database.prepare(
         "INSERT INTO audit_log (guild_id, actor_id, action, target_id, details) VALUES (?, ?, ?, ?, ?)",
-      ).run(message.guild.id, message.author.id, "security_quarantined", targetId, JSON.stringify({ expiresAt }));
+      ).run(message.guild.id, message.author.id, "security_quarantine_requested", targetId, JSON.stringify({ expiresAt }));
     }).immediate();
+  try {
+    await target.timeout(28 * 24 * 60 * 60 * 1_000, "Destrin security quarantine");
   } catch (error) {
-    const previousUntil = previousTimeout ? Number(previousTimeout) : null;
-    await target.timeout(
-      previousUntil && previousUntil > Date.now() ? previousUntil - Date.now() : null,
-      "Quarantine record failed; reverted",
-    );
-    await logSecurityAction(message.client, message.guild.id, `${message.id}:failed`, "Quarantine Failed", `Quarantine for <@${targetId}> failed and the prior timeout restoration was attempted.`);
-    throw error;
+    await logSecurityAction(message.client, message.guild.id, `${message.id}:failed`, "Quarantine Outcome Uncertain", `The quarantine request for <@${targetId}> failed or had an uncertain outcome. A recovery record was retained; do not retry before checking the member timeout.`);
+    throw new Error(`Discord did not confirm the quarantine request. A recovery record was retained; inspect the member timeout and use \`unquarantine\` if recovery is needed. ${error.message}`);
   }
+  context.database.prepare(
+    "INSERT INTO audit_log (guild_id, actor_id, action, target_id, details) VALUES (?, ?, ?, ?, ?)",
+  ).run(message.guild.id, message.author.id, "security_quarantined", targetId, JSON.stringify({ expiresAt }));
   await logSecurityAction(message.client, message.guild.id, message.id, "Member Quarantined", `<@${targetId}> was quarantined by <@${message.author.id}>.`);
   await message.reply(`Quarantined <@${targetId}> with a 28-day Discord timeout. Use \`unquarantine @user\` to restore their prior timeout state.`);
 }
@@ -661,9 +755,19 @@ export function createSecurityCommands() {
         details: { testOnly: true },
       });
       if (inserted) {
-        await sendSecurityAlert(context.client, message.guild.id, eventId, `TEST ${moduleName}`, message.author.id, message.author.id, { testOnly: true });
+        const delivery = await sendSecurityAlert(
+          context.client,
+          message.guild.id,
+          eventId,
+          `TEST ${moduleName}`,
+          message.author.id,
+          message.author.id,
+          { testOnly: true },
+        );
+        await message.reply(`Recorded a test-only **${moduleName}** event; alert delivery: **${delivery.status}**. No enforcement action was taken.`);
+        return;
       }
-      await message.reply(inserted ? `Recorded and logged a **test-only** ${moduleName} event; no enforcement action was taken.` : "That test event was already recorded.");
+      await message.reply("That test event was already recorded.");
     }, {
       description: "Simulate and record a test-only security event.",
       usage: "securitytest <module>",
@@ -686,9 +790,13 @@ export function handleSecurityMemberJoin(member, client, database, { clock = Dat
   const settings = loadSecuritySettings(database, member.guild.id);
   if (!settings.enabled) return { status: "disabled" };
   const joinedAt = clock();
-  const accountAgeMs = joinedAt - (member.user?.createdTimestamp ?? joinedAt);
+  const createdTimestamp = member.user?.createdTimestamp;
+  const accountAgeMs = Number.isFinite(createdTimestamp) && createdTimestamp <= joinedAt
+    ? joinedAt - createdTimestamp
+    : null;
   const alerts = [];
-  if (settings.modules.alt_account_risk.enabled && accountAgeMs < 7 * 24 * 60 * 60 * 1_000) {
+  if (settings.modules.alt_account_risk.enabled &&
+      accountAgeMs !== null && accountAgeMs < 7 * 24 * 60 * 60 * 1_000) {
     const eventId = `${member.id}:alt-risk:${member.joinedTimestamp ?? member.id}`;
     if (persistSecurityEvent(database, {
       eventId,
@@ -739,13 +847,24 @@ export function handleSecurityMemberJoin(member, client, database, { clock = Dat
       outcome: count >= settings.modules.anti_raid.threshold ? "alert_only" : "observed",
       details: { joinCount: count, windowSeconds: settings.modules.anti_raid.windowSeconds },
     });
-    if (inserted && count === settings.modules.anti_raid.threshold) {
-      void sendSecurityAlert(client, member.guild.id, eventId, "anti_raid", member.id, null, {
-        joinCount: count,
+    if (inserted && count >= settings.modules.anti_raid.threshold) {
+      const alertId = claimThresholdAlert(database, {
+        guildId: member.guild.id,
+        moduleName: "anti_raid",
+        actorId: null,
+        eventTimestamp: joinedAt,
         windowSeconds: settings.modules.anti_raid.windowSeconds,
-        response: "alert only",
-      }).catch((error) => console.error("Could not deliver raid alert:", error));
-      alerts.push("anti_raid");
+        targetId: member.id,
+        details: { joinCount: count },
+      });
+      if (alertId) {
+        void sendSecurityAlert(client, member.guild.id, alertId, "anti_raid", member.id, null, {
+          joinCount: count,
+          windowSeconds: settings.modules.anti_raid.windowSeconds,
+          response: "alert only",
+        }).catch((error) => console.error("Could not deliver raid alert:", error));
+        alerts.push("anti_raid");
+      }
     }
   }
   return { status: alerts.length ? "alerted" : "recorded", alerts };

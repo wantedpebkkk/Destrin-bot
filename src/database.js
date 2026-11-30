@@ -251,6 +251,8 @@ export function openDatabase(path) {
     );
     CREATE INDEX IF NOT EXISTS security_events_recent
       ON security_events(guild_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS security_events_actor_window
+      ON security_events(guild_id, event_type, actor_id, created_at);
 
     CREATE TABLE IF NOT EXISTS security_lockdowns (
       guild_id TEXT PRIMARY KEY,
@@ -270,6 +272,10 @@ export function openDatabase(path) {
       PRIMARY KEY (guild_id, user_id),
       FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
     );
+  `);
+  database.exec(`
+    DELETE FROM logging_events WHERE created_at < datetime('now', '-90 days');
+    DELETE FROM security_events WHERE created_at < datetime('now', '-90 days');
   `);
 
   const settingsColumns = new Set(

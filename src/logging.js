@@ -137,7 +137,7 @@ async function executeLogging(message, context, args) {
   if (operation === "setup") {
     if (category) {
       if (!LOG_CATEGORIES.includes(category)) throw new Error(`Choose a category: ${LOG_CATEGORIES.join(", ")}.`);
-      const selected = channelId(message, args[1]);
+      const selected = channelId(message, args[2]);
       if (!selected || !(await findTextChannel(message, selected))) {
         throw new Error("Select a text channel in this server where the bot can send messages.");
       }

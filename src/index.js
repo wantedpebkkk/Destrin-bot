@@ -59,17 +59,31 @@ client.once(Events.ClientReady, async (readyClient) => {
     null;
   stopModerationExpiryWorker = startModerationExpiryWorker(client, database);
   stopAutoModRetryWorker = startAutoModRetryWorker(client, database);
+  for (const guild of readyClient.guilds.cache.values()) {
+    void deliverLog(guild.id, "bot", `startup:${readyClient.user.id}:${Math.floor(Date.now() / 60_000)}`,
+      "Destrin Online", `Destrin connected as **${readyClient.user.tag}**.`);
+  }
   console.info(`Logged in as ${readyClient.user.tag}`);
 });
 
 client.on(Events.MessageCreate, (message) => {
+  if (message.guild && !message.author.bot) {
+    const content = message.content ? `\nContent: ${message.content.slice(0, 1_000)}` : "";
+    void deliverLog(message.guild.id, "messages", `message-create:${message.id}`, "Message Posted",
+      `<@${message.author.id}> posted a message in <#${message.channel.id}>.${content}`,
+      [], { includeContent: true });
+  }
   handleMessage(message)
     .then((wasCommand) => {
       if (wasCommand) return;
       return Promise.allSettled([
         handleAutoModMessage(message, database),
         handleSecurityMessage(message, client, database),
-      ]);
+      ]).then((results) => {
+        for (const result of results) {
+          if (result.status === "rejected") console.error("Message security/moderation processing failed:", result.reason);
+        }
+      });
     })
     .catch((error) => {
       console.error("Message processing failed:", error);
@@ -111,6 +125,12 @@ client.on(Events.GuildMemberRemove, (member) => {
       [{ name: "User ID", value: member.id }],
     );
     void handleSecurityAuditEvent("GuildMemberRemove", member, client, database)
+      .then((result) => {
+        if (result.actorId) {
+          void deliverLog(member.guild.id, "moderation", `kick:${member.id}:${Math.floor(Date.now() / 5_000)}`,
+            "Member Kicked", `<@${member.id}> was kicked by <@${result.actorId}>.`);
+        }
+      })
       .catch((error) => console.error("Security member-removal detection failed:", error));
 });
 
@@ -143,7 +163,7 @@ client.on(Events.ChannelDelete, (channel) => {
 
 client.on(Events.ChannelUpdate, (oldChannel, channel) => {
     if (!channel.guild) return;
-    void deliverLog(channel.guild.id, "channels", `channel-update:${channel.id}:${channel.lastMessageId ?? Date.now()}`, "Channel Updated", `<#${channel.id}> settings changed.`);
+    void deliverLog(channel.guild.id, "channels", `channel-update:${channel.id}:${Math.floor(Date.now() / 5_000)}`, "Channel Updated", `<#${channel.id}> settings changed.`);
 });
 
 client.on(Events.GuildRoleCreate, (role) => {

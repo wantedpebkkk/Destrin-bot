@@ -9,6 +9,7 @@ import {
 } from "../src/security.js";
 import { createLoggingCommands, sendGuildLog } from "../src/logging.js";
 import { createCommandRegistry } from "../src/commands.js";
+import { PermissionFlagsBits } from "discord.js";
 
 const GUILD_ID = "123456789012345";
 const OWNER_ID = "223456789012345";
@@ -49,14 +50,6 @@ function harness() {
   return { database, delivered, channels, client, guild, message, context };
 }
 
-async function runCommand(commands, name, args, setup) {
-  const state = harness();
-  if (setup) await setup(state);
-  const command = commands.find((candidate) => candidate.name === name);
-  await command.execute(state.message, state.context, args);
-  return state;
-}
-
 test("security commands persist module settings and protect actual server owner", async () => {
   const commands = createSecurityCommands();
   const state = harness();
@@ -71,7 +64,7 @@ test("security commands persist module settings and protect actual server owner"
   const target = { id: OWNER_ID, user: { id: OWNER_ID }, roles: { highest: { comparePositionTo: () => 1 } }, moderatable: true };
   state.guild.members = { fetch: async () => target, me: { roles: { highest: { comparePositionTo: () => 1 } } } };
   await commands.find((command) => command.name === "quarantine")
-    .execute(state.message, state.context, [OWNER_ID]);
+    .execute(state.message, state.context, [`<@${OWNER_ID}>`]);
   assert.match(state.message.replies.at(-1).embeds[0].data.description, /server owner is protected/i);
 });
 
@@ -85,12 +78,12 @@ test("security configuration validation and whitelist changes are audited", asyn
   assert.match(state.message.replies.at(-1).embeds[0].data.description, /1 to 100/);
 
   await commands.find((command) => command.name === "whitelist").execute(
-    state.message, state.context, ["add", "423456789012345"],
+    state.message, state.context, ["add", "<@423456789012345>"],
   );
   assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_whitelist").get().count, 1);
   assert.equal(state.database.prepare("SELECT action FROM audit_log ORDER BY id DESC LIMIT 1").get().action, "security_whitelist_add");
   await commands.find((command) => command.name === "whitelist").execute(
-    state.message, state.context, ["remove", "423456789012345"],
+    state.message, state.context, ["remove", "<@423456789012345>"],
   );
   assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_whitelist").get().count, 0);
 });
@@ -219,9 +212,129 @@ test("logging event claims prevent concurrent duplicate sends and delivery error
   assert.equal((await first).status, "sent");
   assert.equal(sent.length, 1);
   state.channels.set("123456789012346", { isTextBased: () => true, send: async () => { throw new Error("offline"); } });
+  const originalWarn = console.warn;
+  console.warn = () => {};
   const failed = await sendGuildLog(state.client, GUILD_ID, "bot", { sourceId: "failed-event", title: "Event", description: "One" });
+  console.warn = originalWarn;
   assert.equal(failed.status, "failed");
   assert.equal(state.database.prepare("SELECT status FROM logging_events WHERE source_id = 'failed-event'").get().status, "failed");
+});
+
+test("unauthorized logging commands cannot mutate destinations", async () => {
+  const state = harness();
+  state.message.author.id = "023456789012345";
+  state.message.member.permissions.has = () => false;
+  const logging = createLoggingCommands().find((command) => command.name === "logging");
+  await logging.execute(state.message, state.context, ["setup", "members", "123456789012346"]);
+  assert.match(state.message.replies.at(-1), /not authorized/i);
+  assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM logging_settings").get().count, 0);
+});
+
+test("whitelisted audit actors are recorded but do not trigger alerts", async () => {
+  const state = harness();
+  const commands = createSecurityCommands();
+  await commands.find((command) => command.name === "security").execute(state.message, state.context, ["enable"]);
+  await commands.find((command) => command.name === "security").execute(
+    state.message, state.context, ["config", "anti_channel_delete", "threshold", "1"],
+  );
+  await commands.find((command) => command.name === "whitelist").execute(
+    state.message, state.context, ["add", "<@623456789012345>"],
+  );
+  const now = Date.now();
+  const targetId = "523456789012345";
+  state.guild.fetchAuditLogs = async () => ({
+    entries: new Map([["entry", {
+      target: { id: targetId },
+      executor: { id: "623456789012345" },
+      createdTimestamp: now,
+    }]]),
+  });
+  const result = await handleSecurityAuditEvent(
+    "ChannelDelete",
+    { id: targetId, guild: state.guild },
+    state.client,
+    state.database,
+    { sleep: async () => {}, eventTimestamp: now },
+  );
+  assert.equal(result.status, "whitelisted");
+});
+
+test("quarantine is reversible and database failure attempts to restore the prior timeout", async () => {
+  const state = harness();
+  const targetId = "523456789012345";
+  let currentUntil = Date.now() + 60_000;
+  const timeoutCalls = [];
+  const target = {
+    id: targetId,
+    user: { id: targetId },
+    roles: { highest: { comparePositionTo: () => -1 } },
+    moderatable: true,
+    get communicationDisabledUntilTimestamp() { return currentUntil; },
+    async timeout(duration) {
+      timeoutCalls.push(duration);
+      currentUntil = duration ? Date.now() + duration : null;
+    },
+  };
+  state.guild.members = {
+    fetch: async () => target,
+    me: { roles: { highest: { comparePositionTo: () => 1 } } },
+  };
+  const commands = createSecurityCommands();
+  await commands.find((command) => command.name === "quarantine").execute(
+    state.message, state.context, [`<@${targetId}>`],
+  );
+  assert.equal(timeoutCalls.length, 1);
+  assert.ok(state.database.prepare("SELECT 1 FROM security_quarantines WHERE guild_id = ? AND user_id = ?").get(GUILD_ID, targetId));
+  await commands.find((command) => command.name === "unquarantine").execute(
+    state.message, state.context, [`<@${targetId}>`],
+  );
+  assert.equal(timeoutCalls.length, 2);
+  assert.ok(timeoutCalls[1] > 0 && timeoutCalls[1] <= 60_000);
+  assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_quarantines").get().count, 0);
+
+  state.database.exec(`CREATE TRIGGER reject_quarantine BEFORE INSERT ON security_quarantines BEGIN SELECT RAISE(FAIL, 'db unavailable'); END;`);
+  timeoutCalls.length = 0;
+  await commands.find((command) => command.name === "quarantine").execute(
+    state.message, state.context, [`<@${targetId}>`],
+  );
+  assert.equal(timeoutCalls.length, 2);
+  assert.ok(timeoutCalls[0] > timeoutCalls[1]);
+});
+
+test("lockdown requires confirmation, persists recovery state, and restores channel overwrites", async () => {
+  const state = harness();
+  const prior = new Map([
+    [PermissionFlagsBits.SendMessages, null],
+    [PermissionFlagsBits.AddReactions, true],
+  ]);
+  const channel = {
+    isTextBased: () => true,
+    permissionOverwrites: {
+      cache: new Map([["everyone", {
+        deny: { has: (key) => prior.get(key) === false },
+        allow: { has: (key) => prior.get(key) === true },
+      }]]),
+      async edit(_role, values) {
+        for (const [key, value] of Object.entries(values)) {
+          prior.set(key === "SendMessages" ? PermissionFlagsBits.SendMessages : PermissionFlagsBits.AddReactions, value);
+        }
+      },
+    },
+  };
+  state.guild.channels.cache = new Map([["channel", channel]]);
+  state.guild.channels.fetch = async () => channel;
+  state.guild.roles = { everyone: { id: "everyone" } };
+  const commands = createSecurityCommands();
+  await commands.find((command) => command.name === "lockdown").execute(state.message, state.context, []);
+  assert.match(state.message.replies.at(-1).embeds[0].data.description, /--confirm/);
+  assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_lockdowns").get().count, 0);
+  await commands.find((command) => command.name === "lockdown").execute(state.message, state.context, ["--confirm"]);
+  assert.equal(prior.get(PermissionFlagsBits.SendMessages), false);
+  assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_lockdowns").get().count, 1);
+  await commands.find((command) => command.name === "unlockdown").execute(state.message, state.context, []);
+  assert.equal(prior.get(PermissionFlagsBits.SendMessages), null);
+  assert.equal(prior.get(PermissionFlagsBits.AddReactions), true);
+  assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_lockdowns").get().count, 0);
 });
 
 test("command registry exposes security and logging commands without alias collisions", () => {

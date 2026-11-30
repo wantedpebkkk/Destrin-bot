@@ -13,14 +13,14 @@
 - [x] General/information commands and safe arithmetic calculator.
 - [x] Core moderation command families for member punishments, warnings/timeouts, purge, channel controls, nicknames/roles, voice, cases, reports, and notes.
 - [x] Persistent cases/audits, anonymous punishment DMs, bounded confirmed mass actions, and temporary ban/timeout expiration processing.
-- [x] Opt-in per-server AutoMod detection, configurable actions/thresholds, exemptions and blacklist entries, idempotent event records, moderation cases, and audit history.
+- [x] Opt-in per-server AutoMod detection, configurable actions/thresholds, exemptions and blacklist entries, persistent hashed spam/duplicate counters, unique event claims, bounded retries for explicit rate-limit rejections, moderation cases, and audit history.
 - [ ] Select and implement a privacy-reviewed translation provider; do not send text to a third party by default.
 
 ## Remaining work
 
 1. Extend permission management for additional feature-specific permissions as those features are implemented. Keep Extra Owner, Bot Admin, Server Administrator, Moderator, Trusted User, and Regular Member rights distinct and protected.
 2. Complete exhaustive moderation command-by-command testing and live Discord validation, and resolve any remaining edge cases in role hierarchy, error handling, and interrupted expiration processing.
-3. Validate AutoMod against staging and improve its documented restart/recovery and false-positive limitations; then implement Anti-Nuke/security configuration and incident response.
+3. Validate AutoMod against staging and improve recovery for ambiguous interrupted Discord requests without permitting duplicate punishments; then implement Anti-Nuke/security configuration and incident response.
 4. Implement Discord-native tickets using channel/category configuration, buttons, user/role selectors, modals, access controls, and closure transcripts.
 5. Add configurable logging and the requested community/utility features.
 6. Add end-to-end tests for every moderation command, concurrent expiration workers, partial mass actions, and restart/recovery flows in a test guild.

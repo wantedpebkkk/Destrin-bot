@@ -18,6 +18,7 @@ test("initializes guild settings and linked moderation action tables", () => {
       "audit_log",
       "automod_events",
       "automod_lists",
+      "automod_message_history",
       "automod_settings",
       "guild_settings",
       "moderation_actions",

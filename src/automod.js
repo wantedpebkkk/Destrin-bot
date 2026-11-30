@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EmbedBuilder } from "discord.js";
 import { isCommandAuthorized } from "./permissions.js";
 
@@ -25,9 +26,9 @@ const NUMERIC_SETTING_RANGES = {
   attachments: { maxSizeMb: [1, 100] },
 };
 const ACTIONS = new Set(["warn", "delete", "timeout"]);
-const messageHistory = new Map();
-const MAX_HISTORY_KEYS = 10_000;
 const MAX_LIST_ENTRIES = 1_000;
+const MAX_ACTION_ATTEMPTS = 3;
+const HISTORY_RETENTION_MS = 60_000;
 
 function defaultConfig() {
   return Object.fromEntries(
@@ -157,17 +158,42 @@ function normalizeDomain(value) {
   return domain;
 }
 
-function historyFor(message, now) {
-  const key = `${message.guild.id}:${message.author.id}`;
-  const recent = (messageHistory.get(key) ?? []).filter((entry) => now - entry.at <= 60_000);
-  recent.push({ at: now, content: String(message.content ?? "").trim().toLowerCase() });
-  if (recent.length > 100) recent.splice(0, recent.length - 100);
-  messageHistory.delete(key);
-  messageHistory.set(key, recent);
-  while (messageHistory.size > MAX_HISTORY_KEYS) {
-    messageHistory.delete(messageHistory.keys().next().value);
-  }
-  return recent;
+function hashMessageContent(content) {
+  return createHash("sha256").update(String(content ?? "").trim().toLowerCase()).digest("hex");
+}
+
+function historyFor(message, now, database, config) {
+  const modules = ["spam", "duplicate"].filter((name) => config.modules[name]?.enabled);
+  const contentHash = hashMessageContent(message.content);
+  return database.transaction(() => {
+    database.prepare(
+      "DELETE FROM automod_message_history WHERE occurred_at < ?",
+    ).run(now - HISTORY_RETENTION_MS);
+
+    const history = {};
+    for (const moduleName of modules) {
+      database.prepare(
+        `INSERT OR IGNORE INTO automod_message_history
+         (guild_id, user_id, module, message_id, content_hash, occurred_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        message.guild.id,
+        message.author.id,
+        moduleName,
+        message.id,
+        contentHash,
+        now,
+      );
+      const windowStart = now - config.modules[moduleName].windowSeconds * 1_000;
+      history[moduleName] = database.prepare(
+        `SELECT occurred_at, content_hash FROM automod_message_history
+         WHERE guild_id = ? AND user_id = ? AND module = ? AND occurred_at >= ?
+         ORDER BY occurred_at`,
+      ).all(message.guild.id, message.author.id, moduleName, windowStart)
+        .map(({ occurred_at: at, content_hash: hash }) => ({ at, contentHash: hash }));
+    }
+    return history;
+  }).immediate();
 }
 
 function suspiciousLink(content) {
@@ -207,7 +233,7 @@ function matchesModule(name, config, message, recent, blacklist, now) {
   }
   if (name === "duplicate") {
     const duplicateCount = recent.filter((entry) =>
-      entry.content && entry.content === content.trim().toLowerCase() &&
+      (entry.contentHash ?? (entry.content ? hashMessageContent(entry.content) : "")) === hashMessageContent(content) &&
       now - entry.at <= config.windowSeconds * 1000,
     ).length;
     return duplicateCount >= config.count;
@@ -244,9 +270,16 @@ export function detectAutoModModules(message, config, { now = Date.now(), recent
   if (!config?.enabled) return [];
   const content = message.content ?? "";
   const blacklisted = detectBlacklist(content, message.blacklistEntries ?? []);
-  const messageHistoryEntries = recent.length ? recent : [{ at: now, content: content.trim().toLowerCase() }];
+  const defaultHistory = Array.isArray(recent)
+    ? recent.length ? recent : [{ at: now, content: content.trim().toLowerCase() }]
+    : null;
   return Object.entries(config.modules)
-    .filter(([name, settings]) => settings.enabled && matchesModule(name, settings, message, messageHistoryEntries, blacklisted, now))
+    .filter(([name, settings]) => {
+      const moduleHistory = Array.isArray(recent)
+        ? defaultHistory
+        : recent[name] ?? [{ at: now, content: content.trim().toLowerCase() }];
+      return settings.enabled && matchesModule(name, settings, message, moduleHistory, blacklisted, now);
+    })
     .map(([name]) => name);
 }
 
@@ -321,7 +354,94 @@ async function notifyAutomodTarget(message, action, moduleName, durationSeconds,
   }
 }
 
-export async function handleAutoModMessage(message, database, { clock = Date.now } = {}) {
+function claimEventModules(database, message, modules, now) {
+  return database.transaction(() => {
+    const claimed = [];
+    for (const moduleName of modules) {
+      const settings = readConfig(database, message.guild.id)?.modules[moduleName];
+      if (!settings) continue;
+      const result = database.prepare(
+        `INSERT OR IGNORE INTO automod_events
+         (guild_id, message_id, user_id, module, action, status)
+         VALUES (?, ?, ?, ?, ?, 'processing')`,
+      ).run(message.guild.id, message.id, message.author.id, moduleName, settings.action);
+      if (result.changes) {
+        claimed.push(moduleName);
+        continue;
+      }
+
+      const existing = database.prepare(
+        `SELECT status, attempt_count, retry_after_ms FROM automod_events
+         WHERE guild_id = ? AND message_id = ? AND module = ?`,
+      ).get(message.guild.id, message.id, moduleName);
+      if (
+        existing?.status === "failed" &&
+        existing.retry_after_ms !== null &&
+        existing.retry_after_ms <= now &&
+        existing.attempt_count < MAX_ACTION_ATTEMPTS
+      ) {
+        const retry = database.prepare(
+          `UPDATE automod_events SET status = 'processing', retry_after_ms = NULL,
+           completed_at = NULL WHERE guild_id = ? AND message_id = ? AND module = ?
+           AND status = 'failed' AND retry_after_ms <= ? AND attempt_count < ?`,
+        ).run(message.guild.id, message.id, moduleName, now, MAX_ACTION_ATTEMPTS);
+        if (retry.changes) claimed.push(moduleName);
+      }
+    }
+    return claimed;
+  }).immediate();
+}
+
+function recordActionAttempt(database, message, modules) {
+  database.transaction(() => {
+    const record = database.prepare(
+      `UPDATE automod_events SET attempt_count = attempt_count + 1
+       WHERE guild_id = ? AND message_id = ? AND module = ? AND status = 'processing'`,
+    );
+    for (const moduleName of modules) {
+      record.run(message.guild.id, message.id, moduleName);
+    }
+  }).immediate();
+}
+
+function recordActionFailure(database, message, modules, error, retryAfterMs = null) {
+  const messageText = String(error?.message ?? "Action failed").slice(0, 250);
+  database.transaction(() => {
+    const update = database.prepare(
+      `UPDATE automod_events SET status = 'failed', last_error = ?, retry_after_ms = ?,
+       result = ?, completed_at = CASE WHEN ? IS NULL THEN CURRENT_TIMESTAMP ELSE NULL END
+       WHERE guild_id = ? AND message_id = ? AND module = ? AND status = 'processing'`,
+    );
+    for (const moduleName of modules) {
+      update.run(
+        messageText,
+        retryAfterMs,
+        JSON.stringify({ status: "failed", error: messageText, retryAfterMs }),
+        retryAfterMs,
+        message.guild.id,
+        message.id,
+        moduleName,
+      );
+    }
+  }).immediate();
+  return messageText;
+}
+
+export function recoverAutoModEvents(database) {
+  return database.prepare(
+    `UPDATE automod_events
+     SET status = 'failed', retry_after_ms = NULL,
+         last_error = 'Processing was interrupted; outcome is uncertain and was not replayed',
+         result = '{"status":"failed","error":"Processing was interrupted; outcome is uncertain and was not replayed"}',
+         completed_at = CURRENT_TIMESTAMP
+     WHERE status = 'processing'`,
+  ).run();
+}
+
+export async function handleAutoModMessage(message, database, {
+  clock = Date.now,
+  sleep = (delay) => new Promise((resolve) => setTimeout(resolve, delay)),
+} = {}) {
   if (!message.guild || message.author?.bot || !database || (!message.content && !message.attachments?.size)) {
     return [];
   }
@@ -332,42 +452,61 @@ export async function handleAutoModMessage(message, database, { clock = Date.now
   if (matchListEntries(message, whitelist)) return [];
   const blacklistEntries = listEntries(database, message.guild.id, "blacklist");
   const now = clock();
-  const recent = historyFor(message, now);
+  const recent = historyFor(message, now, database, config);
   const matches = detectAutoModModules(
     { ...message, blacklistEntries },
     config,
     { now, recent },
   );
-  const claimedModules = [];
-  for (const moduleName of matches) {
-    const settings = config.modules[moduleName];
-    const claimed = database.prepare(
-      `INSERT OR IGNORE INTO automod_events (guild_id, message_id, user_id, module, action, status)
-       VALUES (?, ?, ?, ?, ?, 'processing')`,
-    ).run(message.guild.id, message.id, message.author.id, moduleName, settings.action);
-    if (!claimed.changes) continue;
-    claimedModules.push(moduleName);
-  }
+  let claimedModules = claimEventModules(database, message, matches, now);
   if (!claimedModules.length) return [];
 
-  const priority = { warn: 0, delete: 1, timeout: 2 };
-  const moduleName = claimedModules.reduce((strongest, candidate) =>
-    priority[config.modules[candidate].action] > priority[config.modules[strongest].action]
-      ? candidate
-      : strongest,
-  );
-  const settings = config.modules[moduleName];
-  const action = settings.action;
-  const reason = `AutoMod rule — ${moduleName.replaceAll("_", " ")}`;
-  const durationSeconds = action === "timeout"
-    ? Math.max(60, Math.min(28 * 24 * 60 * 60, Number(settings.timeoutSeconds) || 60))
-    : null;
-  let outcome;
-  try {
-    const result = await applyAction(message, moduleName, action, settings);
-    outcome = { status: "completed", result };
-  } catch (error) {
-    outcome = { status: "failed", result: String(error?.message ?? "Action failed").slice(0, 250) };
+  let outcome = null;
+  let moduleName;
+  let action;
+  let reason;
+  let durationSeconds;
+  for (;;) {
+    const priority = { warn: 0, delete: 1, timeout: 2 };
+    moduleName = claimedModules.reduce((strongest, candidate) =>
+      priority[config.modules[candidate].action] > priority[config.modules[strongest].action]
+        ? candidate
+        : strongest,
+    );
+    const settings = config.modules[moduleName];
+    action = settings.action;
+    reason = `AutoMod rule — ${moduleName.replaceAll("_", " ")}`;
+    durationSeconds = action === "timeout"
+      ? Math.max(60, Math.min(28 * 24 * 60 * 60, Number(settings.timeoutSeconds) || 60))
+      : null;
+    recordActionAttempt(database, message, claimedModules);
+    try {
+      const result = await applyAction(message, moduleName, action, settings);
+      outcome = { status: "completed", result };
+      break;
+    } catch (error) {
+      const attemptCount = database.prepare(
+        `SELECT MAX(attempt_count) AS count FROM automod_events
+         WHERE guild_id = ? AND message_id = ? AND module = ?`,
+      ).get(message.guild.id, message.id, moduleName).count;
+      const rateLimited = Number(error?.status ?? error?.statusCode) === 429;
+      if (rateLimited && attemptCount < MAX_ACTION_ATTEMPTS) {
+        const retryAfter = Number(error?.retryAfter);
+        const delay = Math.max(
+          250 * (2 ** (attemptCount - 1)),
+          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0,
+        );
+        const errorText = recordActionFailure(database, message, claimedModules, error, clock() + delay);
+        await sleep(delay);
+        claimedModules = claimEventModules(database, message, claimedModules, clock());
+        if (claimedModules.length) continue;
+        outcome = { status: "failed", result: errorText, attempts: attemptCount };
+      } else {
+        const errorText = recordActionFailure(database, message, claimedModules, error);
+        outcome = { status: "failed", result: errorText, attempts: attemptCount };
+      }
+      break;
+    }
   }
   if (outcome.status === "completed") {
     try {
@@ -385,17 +524,22 @@ export async function handleAutoModMessage(message, database, { clock = Date.now
       outcome.persistenceError = String(error?.message ?? "Case persistence failed").slice(0, 250);
     }
   }
-  for (const matchedModule of claimedModules) {
-    database.prepare(
-      "UPDATE automod_events SET status = ?, result = ?, completed_at = CURRENT_TIMESTAMP WHERE guild_id = ? AND message_id = ? AND module = ?",
-    ).run(
-      outcome.status,
-      JSON.stringify({ ...outcome, action, matchedModules: claimedModules }),
-      message.guild.id,
-      message.id,
-      matchedModule,
+  database.transaction(() => {
+    const complete = database.prepare(
+      `UPDATE automod_events SET status = ?, result = ?, last_error = NULL,
+       retry_after_ms = NULL, completed_at = CURRENT_TIMESTAMP
+       WHERE guild_id = ? AND message_id = ? AND module = ? AND status = 'processing'`,
     );
-  }
+    for (const matchedModule of claimedModules) {
+      complete.run(
+        outcome.status,
+        JSON.stringify({ ...outcome, action, matchedModules: claimedModules }),
+        message.guild.id,
+        message.id,
+        matchedModule,
+      );
+    }
+  }).immediate();
   audit(
     database,
     message,
@@ -638,5 +782,5 @@ export function createAutoModCommands() {
 }
 
 export function resetAutoModHistory() {
-  messageHistory.clear();
+  // History is persisted and expires by timestamp; retained for test compatibility.
 }

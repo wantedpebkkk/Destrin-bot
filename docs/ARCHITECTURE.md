@@ -12,7 +12,7 @@ The implementation follows the supplied Destrin prompt's Midnight Indigo visual 
 - **Command modules:** `src/general-commands.js` implements information/utilities. `src/prefix-commands.js` manages per-server prefixes and no-prefix grants.
 - **Authority commands:** `src/authority-commands.js` exposes Extra Owner, Bot Admin, trusted-user, and moderator/server permission management through the existing registry.
 - **Moderation:** `src/moderation-commands.js` implements member punishments, message/channel/role/voice management, cases, reports, notes, and the temporary-punishment expiration worker.
-- **AutoMod:** `src/automod.js` stores per-server message policies, detects configured rule violations, applies bounded warning/deletion/timeout actions, and records unique message/rule event outcomes. `src/index.js` invokes it only after the dispatcher confirms that a message is not a registered command.
+- **AutoMod:** `src/automod.js` stores per-server message policies, persistent hashed spam/duplicate counters, bounded retries for explicit rate-limit rejections, and unique message/rule event outcomes. `src/index.js` invokes it only after the dispatcher confirms that a message is not a registered command and marks interrupted claims uncertain during startup without replaying them.
 - **Authorization:** `src/permissions.js` applies immutable application-owner, Discord server-management, explicit user/role grants, denial, and expiration checks. Help visibility is derived from this policy, but execution checks it independently.
 - **Help:** `src/help.js` sends the caller a private, interactive category menu. It fetches current guild membership and recalculates allowed commands on every component interaction; the component collector expires and disables controls.
 - **Persistence:** `src/database.js` initializes SQLite with WAL and foreign-key enforcement. Use parameterized operations, guild-scoped records, and audit events for configuration changes.
@@ -34,7 +34,7 @@ The implementation follows the supplied Destrin prompt's Midnight Indigo visual 
 
 ## Current gaps
 
-`translate` remains unavailable until a privacy-reviewed provider is selected. Permission assignments can be created through the Phase 2 command workflow; management for unrelated global settings is not implemented. AutoMod is implemented with documented heuristic, retry, and configuration limitations; Anti-Nuke/server security, ticketing, configurable logging destinations, and community commands remain unavailable. Phase 3 handlers are registered and tested with mocks, but have not been exhaustively verified against a live Discord server. The command-level status and staging procedure are in the [moderation test matrix](MODERATION_TEST_MATRIX.md).
+`translate` remains unavailable until a privacy-reviewed provider is selected. Permission assignments can be created through the Phase 2 command workflow; management for unrelated global settings is not implemented. AutoMod has persistent hashed counters and bounded rate-limit retries, but ambiguous interrupted Discord requests are terminalized without replay; see its documented limitations. Anti-Nuke/server security, ticketing, configurable logging destinations, and community commands remain unavailable. Phase 3 handlers are registered and tested with mocks, but have not been exhaustively verified against a live Discord server. The command-level status and staging procedure are in the [moderation test matrix](MODERATION_TEST_MATRIX.md).
 
 ## Source layout
 

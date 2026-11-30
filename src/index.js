@@ -3,7 +3,7 @@ import { createCommandRegistry, createMessageHandler } from "./commands.js";
 import { loadConfig } from "./config.js";
 import { openDatabase } from "./database.js";
 import { startModerationExpiryWorker } from "./moderation-commands.js";
-import { handleAutoModMessage } from "./automod.js";
+import { handleAutoModMessage, recoverAutoModEvents } from "./automod.js";
 
 const config = loadConfig();
 const database = openDatabase(config.databasePath);
@@ -29,6 +29,14 @@ const handleMessage = createMessageHandler({
 });
 
 client.once(Events.ClientReady, async (readyClient) => {
+  try {
+    const recovered = recoverAutoModEvents(database);
+    if (recovered.changes) {
+      console.warn(`Marked ${recovered.changes} interrupted AutoMod event(s) as uncertain; no actions were replayed.`);
+    }
+  } catch (error) {
+    console.error("Could not recover interrupted AutoMod events:", error);
+  }
   await readyClient.application.fetch().catch((error) => {
     console.error("Could not retrieve Discord application ownership:", error);
   });

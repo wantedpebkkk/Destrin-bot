@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createMessageHandler } from "../src/commands.js";
 import {
   detectAutoModModules,
   handleAutoModMessage,
+  recoverAutoModEvents,
   resetAutoModHistory,
 } from "../src/automod.js";
 import { openDatabase } from "../src/database.js";
@@ -18,6 +22,7 @@ function message(content, {
   deleteError = null,
   dmError = null,
   timeoutError = null,
+  guildId = "100000000000000201",
 } = {}) {
   const replies = [];
   const dms = [];
@@ -33,7 +38,7 @@ function message(content, {
       },
     },
     guild: {
-      id: "100000000000000201",
+      id: guildId,
       ownerId: "100000000000000202",
       name: "Test Guild",
       members: { fetch: async () => ({}) },
@@ -260,5 +265,205 @@ test("validates persisted thresholds and matches only the exact blacklisted doma
   } finally {
     database.close();
     resetAutoModHistory();
+  }
+});
+
+test("persists spam counters across database restarts", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "destrin-automod-history-"));
+  const path = join(directory, "automod.sqlite");
+  let database = openDatabase(path);
+  try {
+    const handler = makeHandler(database);
+    await handler(message("?automod config spam enabled true"));
+    await handler(message("?automod config spam count 2"));
+    await handler(message("?automod config spam action warn"));
+    await handler(message("?automod enable"));
+    assert.deepEqual(
+      await handleAutoModMessage(message("first", { messageId: "100000000000000131" }), database, { clock: () => 10_000 }),
+      [],
+    );
+    database.close();
+
+    database = openDatabase(path);
+    const outcome = await handleAutoModMessage(
+      message("second", { messageId: "100000000000000132" }),
+      database,
+      { clock: () => 15_000 },
+    );
+    assert.equal(outcome[0].status, "completed");
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM automod_message_history").get().count, 2);
+  } finally {
+    database.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("isolates persisted counters by guild, user, and detection module", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    const handler = makeHandler(database);
+    await handler(message("?automod config spam enabled true"));
+    await handler(message("?automod config spam count 2"));
+    await handler(message("?automod config spam action warn"));
+    await handler(message("?automod config duplicate enabled true"));
+    await handler(message("?automod config duplicate count 2"));
+    await handler(message("?automod enable"));
+
+    await handleAutoModMessage(message("alpha", { messageId: "100000000000000141" }), database, { clock: () => 10_000 });
+    const isolatedGuild = message("beta", {
+      guildId: "100000000000000299",
+      messageId: "100000000000000142",
+    });
+    const isolatedGuildHandler = makeHandler(database);
+    await isolatedGuildHandler(message("?automod config spam enabled true", { guildId: isolatedGuild.guild.id }));
+    await isolatedGuildHandler(message("?automod config spam count 2", { guildId: isolatedGuild.guild.id }));
+    await isolatedGuildHandler(message("?automod config spam action warn", { guildId: isolatedGuild.guild.id }));
+    await isolatedGuildHandler(message("?automod enable", { guildId: isolatedGuild.guild.id }));
+    assert.deepEqual(await handleAutoModMessage(isolatedGuild, database, { clock: () => 11_000 }), []);
+
+    const differentContent = await handleAutoModMessage(
+      message("beta", { messageId: "100000000000000143" }),
+      database,
+      { clock: () => 12_000 },
+    );
+    assert.deepEqual(differentContent.map(({ module }) => module), ["spam"]);
+    assert.equal(database.prepare(
+      "SELECT COUNT(*) AS count FROM automod_message_history WHERE module = 'duplicate'",
+    ).get().count, 2);
+    assert.equal(database.prepare(
+      "SELECT COUNT(*) AS count FROM automod_message_history WHERE guild_id = ?",
+    ).get("100000000000000299").count, 1);
+  } finally {
+    database.close();
+  }
+});
+
+test("concurrent delivery of one message increments persisted counters once", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    const handler = makeHandler(database);
+    await handler(message("?automod config spam enabled true"));
+    await handler(message("?automod config spam count 2"));
+    await handler(message("?automod config spam action warn"));
+    await handler(message("?automod enable"));
+    const first = message("burst", { messageId: "100000000000000151" });
+    const deliveries = await Promise.all([
+      handleAutoModMessage(first, database, { clock: () => 10_000 }),
+      handleAutoModMessage(first, database, { clock: () => 10_000 }),
+    ]);
+    assert.deepEqual(deliveries, [[], []]);
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM automod_message_history").get().count, 1);
+
+    const second = await handleAutoModMessage(
+      message("next", { messageId: "100000000000000152" }),
+      database,
+      { clock: () => 11_000 },
+    );
+    assert.equal(second[0].status, "completed");
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM moderation_cases").get().count, 1);
+  } finally {
+    database.close();
+  }
+});
+
+test("retries explicit Discord rate limits with bounded backoff and records exhaustion", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    const handler = makeHandler(database);
+    await handler(message("?automod config caps enabled true"));
+    await handler(message("?automod config caps minLength 5"));
+    await handler(message("?automod config caps action delete"));
+    await handler(message("?automod enable"));
+    let now = 20_000;
+    let calls = 0;
+    const target = message("LOUD MESSAGE", { messageId: "100000000000000161" });
+    target.delete = async () => {
+      calls += 1;
+      if (calls === 1) {
+        const error = new Error("rate limited");
+        error.status = 429;
+        throw error;
+      }
+    };
+    const retried = await handleAutoModMessage(target, database, {
+      clock: () => now,
+      sleep: async (delay) => { now += delay; },
+    });
+    assert.equal(retried[0].status, "completed");
+    assert.equal(calls, 2);
+    assert.equal(database.prepare("SELECT attempt_count FROM automod_events").get().attempt_count, 2);
+    assert.equal(database.prepare("SELECT retry_after_ms FROM automod_events").get().retry_after_ms, null);
+
+    const exhaustedTarget = message("LOUD AGAIN", { messageId: "100000000000000162" });
+    let exhaustedCalls = 0;
+    exhaustedTarget.delete = async () => {
+      exhaustedCalls += 1;
+      const error = new Error("rate limited");
+      error.status = 429;
+      throw error;
+    };
+    const exhausted = await handleAutoModMessage(exhaustedTarget, database, {
+      clock: () => now,
+      sleep: async (delay) => { now += delay; },
+    });
+    assert.equal(exhausted[0].status, "failed");
+    assert.equal(exhaustedCalls, 3);
+    const stored = database.prepare(
+      "SELECT status, attempt_count, retry_after_ms, last_error FROM automod_events WHERE message_id = ?",
+    ).get(exhaustedTarget.id);
+    assert.equal(stored.status, "failed");
+    assert.equal(stored.attempt_count, 3);
+    assert.equal(stored.retry_after_ms, null);
+    assert.match(stored.last_error, /rate limited/);
+  } finally {
+    database.close();
+  }
+});
+
+test("marks abandoned claims uncertain and never replays their punishment", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    const handler = makeHandler(database);
+    await handler(message("?automod config caps enabled true"));
+    await handler(message("?automod config caps minLength 5"));
+    await handler(message("?automod config caps action delete"));
+    await handler(message("?automod enable"));
+    const target = message("LOUD MESSAGE", { messageId: "100000000000000171" });
+    database.prepare(
+      `INSERT INTO automod_events (guild_id, message_id, user_id, module, action, status)
+       VALUES (?, ?, ?, 'caps', 'delete', 'processing')`,
+    ).run(target.guild.id, target.id, target.author.id);
+
+    const recovered = recoverAutoModEvents(database);
+    assert.equal(recovered.changes, 1);
+    let deletes = 0;
+    target.delete = async () => { deletes += 1; };
+    assert.deepEqual(await handleAutoModMessage(target, database), []);
+    assert.equal(deletes, 0);
+    const row = database.prepare("SELECT status, last_error FROM automod_events").get();
+    assert.equal(row.status, "failed");
+    assert.match(row.last_error, /outcome is uncertain/);
+  } finally {
+    database.close();
+  }
+});
+
+test("database failure while recording counters prevents an AutoMod action", async () => {
+  const database = openDatabase(":memory:");
+  try {
+    const handler = makeHandler(database);
+    await handler(message("?automod config spam enabled true"));
+    await handler(message("?automod config spam count 2"));
+    await handler(message("?automod config spam action delete"));
+    await handler(message("?automod enable"));
+    database.exec("DROP TABLE automod_message_history");
+    let deletes = 0;
+    const target = message("burst", { messageId: "100000000000000181" });
+    target.delete = async () => { deletes += 1; };
+    await assert.rejects(handleAutoModMessage(target, database), /no such table/i);
+    assert.equal(deletes, 0);
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM automod_events").get().count, 0);
+  } finally {
+    database.close();
   }
 });

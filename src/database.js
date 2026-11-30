@@ -160,6 +160,9 @@ export function openDatabase(path) {
       module TEXT NOT NULL,
       action TEXT NOT NULL,
       status TEXT NOT NULL CHECK (status IN ('processing', 'completed', 'failed')),
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      retry_after_ms INTEGER,
+      last_error TEXT,
       result TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       completed_at TEXT,
@@ -168,6 +171,19 @@ export function openDatabase(path) {
     );
     CREATE INDEX IF NOT EXISTS automod_events_recent
       ON automod_events(guild_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS automod_message_history (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      module TEXT NOT NULL CHECK (module IN ('spam', 'duplicate')),
+      message_id TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      occurred_at INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, module, message_id),
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS automod_message_history_window
+      ON automod_message_history(guild_id, user_id, module, occurred_at);
   `);
 
   const settingsColumns = new Set(
@@ -205,6 +221,19 @@ export function openDatabase(path) {
   database.exec(`UPDATE temporary_moderation
     SET status = 'pending', retry_after = NULL
     WHERE status = 'failed' AND attempt_count = 0`);
+
+  const automodEventColumns = new Set(
+    database.pragma("table_info(automod_events)").map(({ name }) => name),
+  );
+  if (!automodEventColumns.has("attempt_count")) {
+    database.exec("ALTER TABLE automod_events ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!automodEventColumns.has("retry_after_ms")) {
+    database.exec("ALTER TABLE automod_events ADD COLUMN retry_after_ms INTEGER");
+  }
+  if (!automodEventColumns.has("last_error")) {
+    database.exec("ALTER TABLE automod_events ADD COLUMN last_error TEXT");
+  }
 
   return database;
 }

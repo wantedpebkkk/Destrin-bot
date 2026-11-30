@@ -165,6 +165,8 @@ Implement per-server configurable detection for bad words, spam, duplicate messa
 
 Commands: `automod`, `automod enable`, `automod disable`, `automod config`, `automod whitelist`, `automod blacklist`, `automod test`, and `automod status`. Only advertise and document actual implemented behavior.
 
+Persist rolling spam/duplicate counters per server, user, and detection module while avoiding raw message-content retention. Retry only API outcomes known to have been rejected, with bounded attempts and backoff. Record abandoned or ambiguous external requests as uncertain and do not replay them unless their outcome can be safely reconciled; exact-once external actions cannot be assumed from a database claim alone.
+
 ## 12. Anti-Nuke and server security
 
 Provide configurable detection and response for unauthorized bans/kicks, channel/role create or delete, webhook and bot abuse, administrator/permission changes, raids, spam, mass mentions, invite spam, suspicious links, and alt-account risk signals. Alt-account signals must not be presented as certainty. Support security whitelists, quarantine, emergency lockdown, alerts, automated responses, security audit logs, recovery procedures, and commands `security`, `antiraid`, `antinuke`, `whitelist`, `quarantine`, `unquarantine`, `securitylogs`, `securitytest`, `lockdown`, and `unlockdown` with the supplied enable/disable/config operations.
@@ -206,3 +208,9 @@ Test every command and alias for success, invalid input, unauthorized access, pe
 Maintain README, this specification, CHANGELOG, CONTRIBUTING, and individual documentation for architecture, branding, permissions, prefixes, help, registry, moderation/notifications, security, AutoMod, logging, server management, tickets, community, database, reliability, testing, and deployment. Keep documents synchronized with actual functionality and explicitly list incomplete features and limitations.
 
 Destrin is not complete because commands merely exist or mocks pass. Completion requires all specified feature families, permissions, integrations, persistence, interactive workflows, tests, security checks, synchronized documentation, and live staging where available. If work cannot be completed within the execution limit, report implemented and verified work, incomplete scope, exact test/security results, and the next tasks without claiming production readiness.
+
+## 18. Implementation status snapshot
+
+The current repository has an initial AutoMod implementation with persistent hashed spam/duplicate counters, unique event claims, bounded retries for explicit HTTP 429 rejections, and startup recovery that records uncertain interrupted claims without replaying them. This is not a complete AutoMod recovery/reconciliation system. Live Discord staging is **NOT RUN**.
+
+Anti-Nuke/security, configurable logging destinations, the complete Discord-native ticket system, most server/community features, and the full owner/global command family remain incomplete. The moderation command matrix remains partially verified; mocks do not establish live Discord behavior. Consult `README.md`, `docs/ROADMAP.md`, `docs/AUTOMOD.md`, and `docs/MODERATION_TEST_MATRIX.md` for current implementation detail and verified test status. Update this snapshot as work proceeds; do not treat it as a substitute for the requirements above.

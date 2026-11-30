@@ -57,9 +57,10 @@ Stores private moderator notes scoped to a guild and target, with the author and
 
 - `automod_settings` stores one enabled flag and JSON policy per server. Modules are disabled until explicitly enabled by an authorized server manager.
 - `automod_lists` stores unique server-scoped whitelist and blacklist entries. Whitelisted users/roles/channels are exempt; blacklisted terms/domains inform the detectors.
-- `automod_events` stores one unique `(guild_id, message_id, module)` claim and action result. The unique constraint prevents duplicate event delivery from repeating a Discord action. A confirmed AutoMod action also creates a `moderation_cases` row and compatibility `moderation_actions` row.
+- `automod_events` stores one unique `(guild_id, message_id, module)` claim, attempt count, optional rate-limit retry time, last error, and action result. The unique constraint and conditional transactional claims prevent duplicate event delivery from repeating a Discord action. Startup recovery marks abandoned processing claims as uncertain and does not replay them, because the external Discord result may be unknown.
+- `automod_message_history` stores rolling message timestamps and SHA-256 content hashes, keyed by server/module/message and indexed by server/user/module/time. This supports restart-persistent spam and duplicate counts without retaining raw message contents. Rows older than one minute are pruned transactionally during AutoMod message handling.
 
-AutoMod's short-window spam and duplicate counters are in memory; event deduplication and policy persist across restarts. A claim recorded before an interrupted Discord API call is not retried automatically, favoring at-most-once actions. See [AutoMod](AUTOMOD.md) for user commands, detection behavior, privacy, and remaining limitations.
+AutoMod retries explicit HTTP 429 rejections up to three attempts with bounded backoff. Other errors are terminal; ambiguous interrupted requests are never replayed. A confirmed AutoMod action also creates a `moderation_cases` row and compatibility `moderation_actions` row. See [AutoMod](AUTOMOD.md) for commands, behavior, privacy, recovery guarantees, and limitations.
 
 ## Operational notes
 

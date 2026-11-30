@@ -11,6 +11,7 @@
 - Run the existing automated suite with `npm test` (`node:test`).
 - No separate lint or build script is currently defined in `package.json`.
 - Add focused tests for behavior and failure paths; use mocked Discord objects for automated tests. Only use a separate staging server for live Discord validation.
+- For AutoMod changes, cover persisted counters, duplicate concurrent deliveries, bounded retry exhaustion, database failures, and interrupted claims. Retry only API outcomes known to have been rejected; do not replay requests with an uncertain external result.
 - Keep server data scoped by guild, use prepared SQLite statements and transactions for related writes, and audit permission/configuration changes.
 - Preserve the canonical command registry: aliases resolve to one command definition and share its handler, authorization, and cooldown.
 - Update the relevant documentation and changelog when behavior changes. Clearly document incomplete behavior and never advertise a placeholder as implemented.

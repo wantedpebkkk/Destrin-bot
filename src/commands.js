@@ -2,6 +2,8 @@ import { createGeneralCommands } from "./general-commands.js";
 import { createAuthorityCommands } from "./authority-commands.js";
 import { createModerationCommands } from "./moderation-commands.js";
 import { createAutoModCommands } from "./automod.js";
+import { createLoggingCommands } from "./logging.js";
+import { createSecurityCommands } from "./security.js";
 import { isCommandAuthorized } from "./permissions.js";
 import { createPrefixCommands } from "./prefix-commands.js";
 import { createRegistry } from "./registry.js";
@@ -13,6 +15,8 @@ export function createCommandRegistry(client, options = {}) {
     ...createAuthorityCommands(),
     ...createModerationCommands(),
     ...createAutoModCommands(),
+    ...createLoggingCommands(),
+    ...createSecurityCommands(),
   ]);
 }
 

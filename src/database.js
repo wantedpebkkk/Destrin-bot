@@ -192,6 +192,84 @@ export function openDatabase(path) {
     );
     CREATE INDEX IF NOT EXISTS automod_message_history_window
       ON automod_message_history(guild_id, user_id, module, occurred_at);
+
+    CREATE TABLE IF NOT EXISTS logging_settings (
+      guild_id TEXT NOT NULL,
+      category TEXT NOT NULL CHECK (category IN
+        ('messages', 'members', 'moderation', 'roles', 'channels', 'voice', 'server', 'security', 'bot')),
+      channel_id TEXT,
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+      include_message_content INTEGER NOT NULL DEFAULT 0 CHECK (include_message_content IN (0, 1)),
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (guild_id, category),
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS logging_events (
+      guild_id TEXT NOT NULL,
+      category TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('processing', 'sent', 'failed')),
+      error TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (guild_id, category, source_id),
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS logging_events_recent
+      ON logging_events(guild_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS security_settings (
+      guild_id TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+      config_json TEXT NOT NULL DEFAULT '{}',
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS security_whitelist (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      added_by TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (guild_id, user_id),
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS security_events (
+      event_id TEXT NOT NULL,
+      guild_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      target_id TEXT,
+      actor_id TEXT,
+      attribution TEXT NOT NULL CHECK (attribution IN ('confirmed', 'unknown')),
+      outcome TEXT NOT NULL,
+      details TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (guild_id, event_id),
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS security_events_recent
+      ON security_events(guild_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS security_lockdowns (
+      guild_id TEXT PRIMARY KEY,
+      channel_state TEXT NOT NULL,
+      locked_by TEXT NOT NULL,
+      locked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS security_quarantines (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      quarantined_by TEXT NOT NULL,
+      previous_timeout TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (guild_id, user_id),
+      FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+    );
   `);
 
   const settingsColumns = new Set(

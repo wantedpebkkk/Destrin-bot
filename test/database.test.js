@@ -21,12 +21,19 @@ test("initializes guild settings and linked moderation action tables", () => {
       "automod_message_history",
       "automod_settings",
       "guild_settings",
+      "logging_events",
+      "logging_settings",
       "moderation_actions",
       "moderation_cases",
       "moderation_notes",
       "moderation_reports",
       "no_prefix_grants",
       "permission_grants",
+      "security_events",
+      "security_lockdowns",
+      "security_quarantines",
+      "security_settings",
+      "security_whitelist",
       "sqlite_sequence",
       "temporary_moderation",
     ]);
@@ -82,6 +89,16 @@ test("initializes guild settings and linked moderation action tables", () => {
     assert.ok(caseColumns.includes("duration_ms"));
     assert.ok(caseColumns.includes("expires_at"));
     assert.ok(caseColumns.includes("status"));
+    for (const table of [
+      "logging_settings",
+      "security_settings",
+      "security_whitelist",
+      "security_events",
+      "security_lockdowns",
+      "security_quarantines",
+    ]) {
+      assert.ok(database.pragma(`table_info(${table})`).length > 0, `${table} schema exists`);
+    }
     assert.equal(database.pragma("integrity_check")[0].integrity_check, "ok");
   } finally {
     database.close();

@@ -3,7 +3,11 @@ import { createCommandRegistry, createMessageHandler } from "./commands.js";
 import { loadConfig } from "./config.js";
 import { openDatabase } from "./database.js";
 import { startModerationExpiryWorker } from "./moderation-commands.js";
-import { handleAutoModMessage, recoverAutoModEvents } from "./automod.js";
+import {
+  handleAutoModMessage,
+  recoverAutoModEvents,
+  startAutoModRetryWorker,
+} from "./automod.js";
 
 const config = loadConfig();
 const database = openDatabase(config.databasePath);
@@ -19,6 +23,7 @@ const client = new Client({
 const registry = createCommandRegistry(client, { supportUrl: config.supportUrl });
 const owner = { id: null };
 let stopModerationExpiryWorker = () => {};
+let stopAutoModRetryWorker = () => {};
 const handleMessage = createMessageHandler({
   registry,
   database,
@@ -45,6 +50,7 @@ client.once(Events.ClientReady, async (readyClient) => {
     readyClient.application.team?.ownerId ??
     null;
   stopModerationExpiryWorker = startModerationExpiryWorker(client, database);
+  stopAutoModRetryWorker = startAutoModRetryWorker(client, database);
   console.info(`Logged in as ${readyClient.user.tag}`);
 });
 
@@ -62,6 +68,7 @@ client.on(Events.MessageCreate, (message) => {
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.once(signal, () => {
     stopModerationExpiryWorker();
+    stopAutoModRetryWorker();
     database.close();
     client.destroy();
     process.exit(0);

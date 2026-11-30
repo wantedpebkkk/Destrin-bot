@@ -161,7 +161,15 @@ export function openDatabase(path) {
       action TEXT NOT NULL,
       status TEXT NOT NULL CHECK (status IN ('processing', 'completed', 'failed')),
       attempt_count INTEGER NOT NULL DEFAULT 0,
+      context_attempt_count INTEGER NOT NULL DEFAULT 0,
       retry_after_ms INTEGER,
+      retry_kind TEXT,
+      outcome_certainty TEXT NOT NULL DEFAULT 'pending',
+      processing_stage TEXT,
+      channel_id TEXT,
+      primary_module TEXT,
+      matched_modules TEXT,
+      action_config TEXT,
       last_error TEXT,
       result TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -228,12 +236,38 @@ export function openDatabase(path) {
   if (!automodEventColumns.has("attempt_count")) {
     database.exec("ALTER TABLE automod_events ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0");
   }
+  if (!automodEventColumns.has("context_attempt_count")) {
+    database.exec("ALTER TABLE automod_events ADD COLUMN context_attempt_count INTEGER NOT NULL DEFAULT 0");
+  }
   if (!automodEventColumns.has("retry_after_ms")) {
     database.exec("ALTER TABLE automod_events ADD COLUMN retry_after_ms INTEGER");
   }
   if (!automodEventColumns.has("last_error")) {
     database.exec("ALTER TABLE automod_events ADD COLUMN last_error TEXT");
   }
+  if (!automodEventColumns.has("retry_kind")) {
+    database.exec("ALTER TABLE automod_events ADD COLUMN retry_kind TEXT");
+  }
+  if (!automodEventColumns.has("outcome_certainty")) {
+    database.exec("ALTER TABLE automod_events ADD COLUMN outcome_certainty TEXT NOT NULL DEFAULT 'pending'");
+  }
+  if (!automodEventColumns.has("processing_stage")) {
+    database.exec("ALTER TABLE automod_events ADD COLUMN processing_stage TEXT");
+  }
+  if (!automodEventColumns.has("channel_id")) {
+    database.exec("ALTER TABLE automod_events ADD COLUMN channel_id TEXT");
+  }
+  if (!automodEventColumns.has("primary_module")) {
+    database.exec("ALTER TABLE automod_events ADD COLUMN primary_module TEXT");
+  }
+  if (!automodEventColumns.has("matched_modules")) {
+    database.exec("ALTER TABLE automod_events ADD COLUMN matched_modules TEXT");
+  }
+  if (!automodEventColumns.has("action_config")) {
+    database.exec("ALTER TABLE automod_events ADD COLUMN action_config TEXT");
+  }
+  database.exec(`CREATE INDEX IF NOT EXISTS automod_events_retry_due
+    ON automod_events(status, retry_kind, retry_after_ms, attempt_count)`);
 
   return database;
 }

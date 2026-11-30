@@ -82,6 +82,7 @@ test("initializes guild settings and linked moderation action tables", () => {
     assert.ok(caseColumns.includes("duration_ms"));
     assert.ok(caseColumns.includes("expires_at"));
     assert.ok(caseColumns.includes("status"));
+    assert.equal(database.pragma("integrity_check")[0].integrity_check, "ok");
   } finally {
     database.close();
   }
@@ -155,14 +156,28 @@ test("adds AutoMod retry metadata to existing event claims", () => {
     const database = openDatabase(path);
     const columns = new Set(database.pragma("table_info(automod_events)").map(({ name }) => name));
     assert.ok(columns.has("attempt_count"));
+    assert.ok(columns.has("context_attempt_count"));
     assert.ok(columns.has("retry_after_ms"));
     assert.ok(columns.has("last_error"));
+    assert.ok(columns.has("retry_kind"));
+    assert.ok(columns.has("outcome_certainty"));
+    assert.ok(columns.has("processing_stage"));
+    assert.ok(columns.has("channel_id"));
+    assert.ok(columns.has("action_config"));
     const event = database.prepare(
-      "SELECT attempt_count, retry_after_ms, last_error FROM automod_events WHERE message_id = ?",
+      `SELECT attempt_count, context_attempt_count, retry_after_ms, last_error, retry_kind,
+              outcome_certainty, processing_stage, channel_id, action_config
+       FROM automod_events WHERE message_id = ?`,
     ).get("message-1");
     assert.equal(event.attempt_count, 0);
+    assert.equal(event.context_attempt_count, 0);
     assert.equal(event.retry_after_ms, null);
     assert.equal(event.last_error, null);
+    assert.equal(event.retry_kind, null);
+    assert.equal(event.outcome_certainty, "pending");
+    assert.equal(event.processing_stage, null);
+    assert.equal(event.channel_id, null);
+    assert.equal(event.action_config, null);
     database.close();
   } finally {
     rmSync(directory, { recursive: true, force: true });

@@ -437,7 +437,7 @@ function retryDelayMs(error, attemptCount, random = Math.random) {
 
 function failureCertainty(error) {
   const status = Number(error?.status ?? error?.statusCode);
-  return Number.isInteger(status) && status >= 400 && status < 500
+  return Number.isInteger(status) && status >= 400 && status < 500 && status !== 408
     ? "confirmed_failure"
     : "uncertain";
 }

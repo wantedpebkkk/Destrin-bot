@@ -278,6 +278,17 @@ test("persists spam counters across database restarts", async () => {
     await handler(message("?automod config spam count 2"));
     await handler(message("?automod config spam action warn"));
     await handler(message("?automod enable"));
+    database.prepare(
+      `INSERT INTO automod_message_history
+       (guild_id, user_id, module, message_id, content_hash, occurred_at)
+       VALUES (?, ?, 'spam', ?, ?, ?)`,
+    ).run(
+      "100000000000000201",
+      "100000000000000099",
+      "100000000000000130",
+      "expired-hash",
+      -100_000,
+    );
     assert.deepEqual(
       await handleAutoModMessage(message("first", { messageId: "100000000000000131" }), database, { clock: () => 10_000 }),
       [],
@@ -292,6 +303,9 @@ test("persists spam counters across database restarts", async () => {
     );
     assert.equal(outcome[0].status, "completed");
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM automod_message_history").get().count, 2);
+    assert.equal(database.prepare(
+      "SELECT COUNT(*) AS count FROM automod_message_history WHERE content_hash = 'expired-hash'",
+    ).get().count, 0);
   } finally {
     database.close();
     rmSync(directory, { recursive: true, force: true });
@@ -382,15 +396,18 @@ test("retries explicit Discord rate limits with bounded backoff and records exha
       if (calls === 1) {
         const error = new Error("rate limited");
         error.status = 429;
+        error.rawError = { retry_after: 1 };
         throw error;
       }
     };
+    const delays = [];
     const retried = await handleAutoModMessage(target, database, {
       clock: () => now,
-      sleep: async (delay) => { now += delay; },
+      sleep: async (delay) => { delays.push(delay); now += delay; },
     });
     assert.equal(retried[0].status, "completed");
     assert.equal(calls, 2);
+    assert.deepEqual(delays, [1_000]);
     assert.equal(database.prepare("SELECT attempt_count FROM automod_events").get().attempt_count, 2);
     assert.equal(database.prepare("SELECT retry_after_ms FROM automod_events").get().retry_after_ms, null);
 
@@ -415,6 +432,28 @@ test("retries explicit Discord rate limits with bounded backoff and records exha
     assert.equal(stored.attempt_count, 3);
     assert.equal(stored.retry_after_ms, null);
     assert.match(stored.last_error, /rate limited/);
+
+    const unsafeRetryTarget = message("LOUD ONCE MORE", { messageId: "100000000000000163" });
+    let unsafeRetryCalls = 0;
+    unsafeRetryTarget.delete = async () => {
+      unsafeRetryCalls += 1;
+      const error = new Error("rate limited");
+      error.status = 429;
+      error.rawError = { retry_after: 120 };
+      throw error;
+    };
+    const unsafeRetry = await handleAutoModMessage(unsafeRetryTarget, database, {
+      clock: () => now,
+      sleep: async (delay) => { now += delay; },
+    });
+    assert.equal(unsafeRetry[0].status, "failed");
+    assert.equal(unsafeRetryCalls, 1);
+    const unsafeRetryRecord = database.prepare(
+      "SELECT attempt_count, retry_after_ms, last_error FROM automod_events WHERE message_id = ?",
+    ).get(unsafeRetryTarget.id);
+    assert.equal(unsafeRetryRecord.attempt_count, 1);
+    assert.equal(unsafeRetryRecord.retry_after_ms, null);
+    assert.match(unsafeRetryRecord.last_error, /exceeds the safe retry limit/);
   } finally {
     database.close();
   }

@@ -125,3 +125,46 @@ test("adds retry metadata to existing temporary moderation schedules", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("adds AutoMod retry metadata to existing event claims", () => {
+  const directory = mkdtempSync(join(tmpdir(), "destrin-automod-migration-"));
+  const path = join(directory, "legacy.sqlite");
+  const legacy = new Database(path);
+  legacy.exec(`
+    CREATE TABLE guild_settings (guild_id TEXT PRIMARY KEY);
+    CREATE TABLE automod_events (
+      id INTEGER PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      module TEXT NOT NULL,
+      action TEXT NOT NULL,
+      status TEXT NOT NULL,
+      result TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      completed_at TEXT,
+      UNIQUE (guild_id, message_id, module)
+    );
+    INSERT INTO guild_settings VALUES ('guild-1');
+    INSERT INTO automod_events (guild_id, message_id, user_id, module, action, status)
+      VALUES ('guild-1', 'message-1', 'user-1', 'spam', 'delete', 'failed');
+  `);
+  legacy.close();
+
+  try {
+    const database = openDatabase(path);
+    const columns = new Set(database.pragma("table_info(automod_events)").map(({ name }) => name));
+    assert.ok(columns.has("attempt_count"));
+    assert.ok(columns.has("retry_after_ms"));
+    assert.ok(columns.has("last_error"));
+    const event = database.prepare(
+      "SELECT attempt_count, retry_after_ms, last_error FROM automod_events WHERE message_id = ?",
+    ).get("message-1");
+    assert.equal(event.attempt_count, 0);
+    assert.equal(event.retry_after_ms, null);
+    assert.equal(event.last_error, null);
+    database.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

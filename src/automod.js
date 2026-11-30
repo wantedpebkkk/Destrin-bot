@@ -29,6 +29,7 @@ const ACTIONS = new Set(["warn", "delete", "timeout"]);
 const MAX_LIST_ENTRIES = 1_000;
 const MAX_ACTION_ATTEMPTS = 3;
 const HISTORY_RETENTION_MS = 60_000;
+const MAX_RETRY_DELAY_MS = 30_000;
 
 function defaultConfig() {
   return Object.fromEntries(
@@ -187,9 +188,10 @@ function historyFor(message, now, database, config) {
       const windowStart = now - config.modules[moduleName].windowSeconds * 1_000;
       history[moduleName] = database.prepare(
         `SELECT occurred_at, content_hash FROM automod_message_history
-         WHERE guild_id = ? AND user_id = ? AND module = ? AND occurred_at >= ?
+         WHERE guild_id = ? AND user_id = ? AND module = ?
+         AND occurred_at >= ? AND occurred_at <= ?
          ORDER BY occurred_at`,
-      ).all(message.guild.id, message.author.id, moduleName, windowStart)
+      ).all(message.guild.id, message.author.id, moduleName, windowStart, now)
         .map(({ occurred_at: at, content_hash: hash }) => ({ at, contentHash: hash }));
     }
     return history;
@@ -490,11 +492,15 @@ export async function handleAutoModMessage(message, database, {
          WHERE guild_id = ? AND message_id = ? AND module = ?`,
       ).get(message.guild.id, message.id, moduleName).count;
       const rateLimited = Number(error?.status ?? error?.statusCode) === 429;
-      if (rateLimited && attemptCount < MAX_ACTION_ATTEMPTS) {
-        const retryAfter = Number(error?.retryAfter);
+      const retryAfterMs = Number(
+        error?.retryAfter ?? Number(error?.rawError?.retry_after) * 1_000,
+      );
+      const serverDelayExceedsLimit =
+        Number.isFinite(retryAfterMs) && retryAfterMs > MAX_RETRY_DELAY_MS;
+      if (rateLimited && attemptCount < MAX_ACTION_ATTEMPTS && !serverDelayExceedsLimit) {
         const delay = Math.max(
           250 * (2 ** (attemptCount - 1)),
-          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0,
+          Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : 0,
         );
         const errorText = recordActionFailure(database, message, claimedModules, error, clock() + delay);
         await sleep(delay);
@@ -502,7 +508,10 @@ export async function handleAutoModMessage(message, database, {
         if (claimedModules.length) continue;
         outcome = { status: "failed", result: errorText, attempts: attemptCount };
       } else {
-        const errorText = recordActionFailure(database, message, claimedModules, error);
+        const failure = serverDelayExceedsLimit
+          ? new Error(`${error?.message ?? "Rate limited"}; server retry delay exceeds the safe retry limit`)
+          : error;
+        const errorText = recordActionFailure(database, message, claimedModules, failure);
         outcome = { status: "failed", result: errorText, attempts: attemptCount };
       }
       break;

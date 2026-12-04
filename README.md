@@ -1,6 +1,8 @@
-# Destrin
+# DESTRIN: An All-in-One Discord Bot
 
 Destrin is a Discord bot for server management, moderation, security, tickets, community features, and utilities. The current implementation includes prefix and no-prefix management, a permission-aware command registry/help menu, general information commands, authority delegation, a broad Discord moderation command set, opt-in per-server AutoMod, an initial alert-only security system, and configurable event logging.
+
+Destrin — More Control. More Security. One Bot.
 
 ## Requirements
 

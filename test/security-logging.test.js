@@ -393,7 +393,13 @@ test("lockdown requires confirmation, persists recovery state, and restores chan
   const prior = new Map([
     [PermissionFlagsBits.SendMessages, null],
     [PermissionFlagsBits.AddReactions, true],
+    [PermissionFlagsBits.SendMessagesInThreads, true],
   ]);
+  const permissionFlags = {
+    SendMessages: PermissionFlagsBits.SendMessages,
+    AddReactions: PermissionFlagsBits.AddReactions,
+    SendMessagesInThreads: PermissionFlagsBits.SendMessagesInThreads,
+  };
   let failNextEdit = false;
   const channel = {
     isTextBased: () => true,
@@ -408,7 +414,7 @@ test("lockdown requires confirmation, persists recovery state, and restores chan
           throw new Error("Discord edit failed");
         }
         for (const [key, value] of Object.entries(values)) {
-          prior.set(key === "SendMessages" ? PermissionFlagsBits.SendMessages : PermissionFlagsBits.AddReactions, value);
+          prior.set(permissionFlags[key], value);
         }
       },
     },
@@ -422,10 +428,12 @@ test("lockdown requires confirmation, persists recovery state, and restores chan
   assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_lockdowns").get().count, 0);
   await commands.find((command) => command.name === "lockdown").execute(state.message, state.context, ["--confirm"]);
   assert.equal(prior.get(PermissionFlagsBits.SendMessages), false);
+  assert.equal(prior.get(PermissionFlagsBits.SendMessagesInThreads), false);
   assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_lockdowns").get().count, 1);
   await commands.find((command) => command.name === "unlockdown").execute(state.message, state.context, []);
   assert.equal(prior.get(PermissionFlagsBits.SendMessages), null);
   assert.equal(prior.get(PermissionFlagsBits.AddReactions), true);
+  assert.equal(prior.get(PermissionFlagsBits.SendMessagesInThreads), true);
   assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_lockdowns").get().count, 0);
 
   failNextEdit = true;
@@ -434,6 +442,16 @@ test("lockdown requires confirmation, persists recovery state, and restores chan
   assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_lockdowns").get().count, 1);
   await commands.find((command) => command.name === "unlockdown").execute(state.message, state.context, []);
   assert.equal(state.database.prepare("SELECT COUNT(*) AS count FROM security_lockdowns").get().count, 0);
+
+  state.database.prepare(
+    "INSERT INTO security_lockdowns (guild_id, channel_state, locked_by) VALUES (?, ?, ?)",
+  ).run(GUILD_ID, JSON.stringify([{
+    id: "channel",
+    sendMessages: null,
+    addReactions: true,
+  }]), OWNER_ID);
+  await commands.find((command) => command.name === "unlockdown").execute(state.message, state.context, []);
+  assert.equal(prior.get(PermissionFlagsBits.SendMessagesInThreads), true);
 });
 
 test("command registry exposes security and logging commands without alias collisions", () => {

@@ -515,6 +515,7 @@ async function lockdownCommand(message, context, release = false) {
         id: channel.id,
         sendMessages: everyoneOverwriteValue(overwrite, PermissionFlagsBits.SendMessages),
         addReactions: everyoneOverwriteValue(overwrite, PermissionFlagsBits.AddReactions),
+        sendMessagesInThreads: everyoneOverwriteValue(overwrite, PermissionFlagsBits.SendMessagesInThreads),
       });
     }
     context.database.transaction(() => {
@@ -529,6 +530,7 @@ async function lockdownCommand(message, context, release = false) {
         await channel.permissionOverwrites.edit(message.guild.roles.everyone, {
           SendMessages: false,
           AddReactions: false,
+          SendMessagesInThreads: false,
         }, { reason: `Destrin emergency lockdown by ${message.author.id}` });
         changed.push(channel);
       }
@@ -540,6 +542,7 @@ async function lockdownCommand(message, context, release = false) {
           await channel.permissionOverwrites.edit(message.guild.roles.everyone, {
             SendMessages: state.sendMessages,
             AddReactions: state.addReactions,
+            SendMessagesInThreads: state.sendMessagesInThreads,
           });
         } catch {
           rollbackFailed = true;
@@ -572,6 +575,9 @@ async function lockdownCommand(message, context, release = false) {
     await channel.permissionOverwrites.edit(message.guild.roles.everyone, {
       SendMessages: state.sendMessages,
       AddReactions: state.addReactions,
+      ...(Object.hasOwn(state, "sendMessagesInThreads")
+        ? { SendMessagesInThreads: state.sendMessagesInThreads }
+        : {}),
     }, { reason: `Destrin emergency lockdown released by ${message.author.id}` });
     restored.push(state.id);
   }
